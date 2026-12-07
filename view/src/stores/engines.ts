@@ -1,0 +1,187 @@
+import { reactive } from 'vue'
+import { ws } from '@/ws'
+
+export type EngineItem = {
+  name: string
+  type: string
+  info?: Record<string, unknown>
+  error?: string
+  health?: 'ok' | 'bad' | 'unknown'
+}
+
+export type EngineCaps = {
+  /** TiDB 风格左侧导航工作台 */
+  workbench: boolean
+  /** 左侧对象名 */
+  objectLabel: 'tables' | 'collections'
+  objectKind: 'table' | 'collection'
+  /** 可查看/编辑表结构 */
+  schemaEdit: boolean
+  /** 可编辑索引（MySQL/TiDB） */
+  indexEdit: boolean
+  /** 可新建表 */
+  createTable: boolean
+  /** 物化视图导航 */
+  mviews: boolean
+  /** RisingWave sink 导航 */
+  sinks: boolean
+  /** 标识符引用风格 */
+  quoteStyle: 'mysql' | 'pg' | 'none'
+  /** 查询语言 */
+  queryLang: 'sql' | 'mongo-js'
+  /** SELECT 必须 LIMIT */
+  requireLimit: boolean
+  /** UPDATE/DELETE 必须 WHERE */
+  requireWhere: boolean
+  /** CodeMirror SQL dialect tip */
+  sqlDialect: 'mysql' | 'postgresql' | 'clickhouse'
+}
+
+const state = reactive({
+  list: [] as EngineItem[],
+  loaded: false,
+  tables: {} as Record<string, string[]>,
+  tablesLoading: {} as Record<string, boolean>,
+})
+
+export function getEngineCaps(type?: string): EngineCaps {
+  switch (type) {
+    case 'mysql':
+    case 'tidb':
+      return {
+        workbench: true,
+        objectLabel: 'tables',
+        objectKind: 'table',
+        schemaEdit: true,
+        indexEdit: true,
+        createTable: true,
+        mviews: false,
+        sinks: false,
+        quoteStyle: 'mysql',
+        queryLang: 'sql',
+        requireLimit: true,
+        requireWhere: true,
+        sqlDialect: 'mysql',
+      }
+    case 'doris':
+      return {
+        workbench: true,
+        objectLabel: 'tables',
+        objectKind: 'table',
+        schemaEdit: true,
+        indexEdit: true, // 倒排索引 INDEX ... USING INVERTED（非 MySQL BTREE）
+        createTable: true,
+        mviews: true,
+        sinks: false,
+        quoteStyle: 'mysql',
+        queryLang: 'sql',
+        requireLimit: true,
+        requireWhere: true,
+        sqlDialect: 'mysql',
+      }
+    case 'clickhouse':
+      return {
+        workbench: true,
+        objectLabel: 'tables',
+        objectKind: 'table',
+        schemaEdit: false, // 已有表结构只读；新建表走 create 向导
+        indexEdit: true, // 跳数索引 INDEX ... TYPE bloom_filter/minmax/...
+        createTable: true,
+        mviews: true, // MATERIALIZED VIEW（TO 目标表 / 自带 ENGINE）
+        sinks: false,
+        quoteStyle: 'mysql',
+        queryLang: 'sql',
+        requireLimit: true,
+        requireWhere: false, // CH 少用 UPDATE/DELETE
+        sqlDialect: 'clickhouse',
+      }
+    case 'risingwave':
+      return {
+        workbench: true,
+        objectLabel: 'tables',
+        objectKind: 'table',
+        schemaEdit: false, // 已有表结构只读；新建表走 create 向导
+        indexEdit: true, // CREATE INDEX / DROP INDEX
+        createTable: true,
+        mviews: true,
+        sinks: true,
+        quoteStyle: 'pg',
+        queryLang: 'sql',
+        requireLimit: true,
+        requireWhere: true,
+        sqlDialect: 'postgresql',
+      }
+    case 'mongo':
+    case 'mongo_shared':
+      return {
+        workbench: true,
+        objectLabel: 'collections',
+        objectKind: 'collection',
+        schemaEdit: false,
+        indexEdit: false,
+        createTable: false,
+        mviews: false,
+        sinks: false,
+        quoteStyle: 'none',
+        queryLang: 'mongo-js',
+        requireLimit: false,
+        requireWhere: false,
+        sqlDialect: 'mysql',
+      }
+    default:
+      return {
+        workbench: false,
+        objectLabel: 'tables',
+        objectKind: 'table',
+        schemaEdit: false,
+        indexEdit: false,
+        createTable: false,
+        mviews: false,
+        sinks: false,
+        quoteStyle: 'mysql',
+        queryLang: 'sql',
+        requireLimit: false,
+        requireWhere: false,
+        sqlDialect: 'mysql',
+      }
+  }
+}
+
+/** @deprecated use getEngineCaps().workbench */
+export function isSQLTreeEngine(type?: string) {
+  return getEngineCaps(type).workbench && getEngineCaps(type).queryLang === 'sql'
+}
+
+export function useEngines() {
+  async function refresh() {
+    const list: EngineItem[] = (await ws.request('list_engines')) || []
+    for (const e of list) {
+      e.health = 'unknown'
+      try {
+        await ws.request('health', { engine: e.name })
+        e.health = 'ok'
+      } catch {
+        e.health = 'bad'
+      }
+    }
+    state.list = list
+    state.loaded = true
+  }
+
+  async function loadTables(engineName: string, force = false) {
+    if (!force && state.tables[engineName]) return
+    state.tablesLoading[engineName] = true
+    try {
+      const data = await ws.request('browse', { engine: engineName, path: {} })
+      state.tables[engineName] = (data?.nodes || [])
+        .filter((n: any) => n.kind === 'table' || n.kind === 'collection')
+        .map((n: any) => n.name as string)
+    } catch {
+      state.tables[engineName] = []
+    } finally {
+      state.tablesLoading[engineName] = false
+    }
+  }
+
+  return { state, refresh, loadTables }
+}

@@ -1,0 +1,416 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"datacenter/app"
+	"datacenter/engine"
+
+	"github.com/gorilla/websocket"
+	"go.uber.org/zap"
+)
+
+var upgrader = websocket.Upgrader{
+	CheckOrigin: func(r *http.Request) bool { return true },
+}
+
+type wsRequest struct {
+	ID      string          `json:"id"`
+	Action  string          `json:"action"`
+	Token   string          `json:"token"`
+	Engine  string          `json:"engine,omitempty"`
+	Path    json.RawMessage `json:"path,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+
+type wsResponse struct {
+	ID    string `json:"id"`
+	OK    bool   `json:"ok"`
+	Data  any    `json:"data,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		app.Logger.Warn("ws upgrade failed", zap.Error(err))
+		return
+	}
+	defer conn.Close()
+
+	// 连接断开时取消所有进行中的请求
+	connCtx, connCancel := context.WithCancel(context.Background())
+	defer connCancel()
+
+	var writeMu sync.Mutex
+	send := func(resp wsResponse) bool {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return conn.WriteJSON(resp) == nil
+	}
+
+	// 进行中的 query/mutate：id -> cancel，供客户端手动取消
+	var inflightMu sync.Mutex
+	inflight := map[string]context.CancelFunc{}
+
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var req wsRequest
+		if err := json.Unmarshal(data, &req); err != nil {
+			send(wsResponse{ID: "", OK: false, Error: "invalid json"})
+			continue
+		}
+
+		switch req.Action {
+		case "cancel":
+			if app.GetSession(req.Token) == nil {
+				send(wsResponse{ID: req.ID, OK: false, Error: "unauthorized"})
+				continue
+			}
+			var p struct {
+				Target string `json:"target"`
+			}
+			_ = json.Unmarshal(req.Payload, &p)
+			inflightMu.Lock()
+			cancel := inflight[p.Target]
+			inflightMu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			send(wsResponse{ID: req.ID, OK: true, Data: map[string]any{"canceled": cancel != nil}})
+			continue
+		case "query", "mutate":
+			// 手动执行：不设超时，可被 cancel 中止；放到协程里，读循环才能继续接收 cancel
+			reqCopy := req
+			ctx, cancel := context.WithCancel(connCtx)
+			inflightMu.Lock()
+			inflight[reqCopy.ID] = cancel
+			inflightMu.Unlock()
+			go func() {
+				defer func() {
+					inflightMu.Lock()
+					delete(inflight, reqCopy.ID)
+					inflightMu.Unlock()
+					cancel()
+				}()
+				resp := s.dispatch(ctx, &reqCopy)
+				if !resp.OK && ctx.Err() != nil && !strings.HasPrefix(resp.Error, "已取消") {
+					resp.Error = "已取消"
+				}
+				send(resp)
+			}()
+			continue
+		}
+
+		resp := s.dispatch(connCtx, &req)
+		if !send(resp) {
+			return
+		}
+	}
+}
+
+func (s *Server) dispatch(ctx context.Context, req *wsRequest) wsResponse {
+	// 查询/变更由用户手动触发，可能运行很久：不设超时（由 cancel 手动中止）；其余请求保持 30s
+	if req.Action != "query" && req.Action != "mutate" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
+
+	if req.Action != "login" {
+		sess := app.GetSession(req.Token)
+		if sess == nil {
+			return wsResponse{ID: req.ID, OK: false, Error: "unauthorized"}
+		}
+		switch req.Action {
+		case "logout":
+			app.DeleteSession(req.Token)
+			return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
+		case "totp_setup", "totp_enable", "totp_disable":
+			return s.handleTOTP(req, sess)
+		case "user_list", "user_create", "user_update", "user_reset_password", "user_clear_totp", "user_delete":
+			if sess.Role != app.RoleAdmin {
+				return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+			}
+			return s.handleUsers(req, sess)
+		case "list_engines", "health", "browse", "query", "mutate":
+			return s.handleEngine(ctx, req)
+		case "saved_query_list", "saved_query_create", "saved_query_update", "saved_query_delete":
+			return s.handleSavedQueries(req)
+		default:
+			return wsResponse{ID: req.ID, OK: false, Error: "unknown action"}
+		}
+	}
+	return s.handleLogin(req)
+}
+
+func (s *Server) handleLogin(req *wsRequest) wsResponse {
+	var p struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		TOTPCode string `json:"totp_code"`
+	}
+	if err := json.Unmarshal(req.Payload, &p); err != nil {
+		return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+	}
+	res, err := app.Login(p.Username, p.Password, p.TOTPCode)
+	if err != nil {
+		return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+	}
+	return wsResponse{ID: req.ID, OK: true, Data: res}
+}
+
+func (s *Server) handleTOTP(req *wsRequest, sess *app.Session) wsResponse {
+	switch req.Action {
+	case "totp_setup":
+		res, err := app.TOTPSetup(sess.UserID, sess.Username)
+		if err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: res}
+	case "totp_enable":
+		var p struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(req.Payload, &p)
+		if err := app.TOTPEnable(sess.UserID, p.Code); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"totp_enabled": true}}
+	case "totp_disable":
+		var p struct {
+			Password string `json:"password"`
+			Code     string `json:"code"`
+		}
+		_ = json.Unmarshal(req.Payload, &p)
+		if err := app.TOTPDisable(sess.UserID, p.Password, p.Code); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"totp_enabled": false}}
+	default:
+		return wsResponse{ID: req.ID, OK: false, Error: "unknown action"}
+	}
+}
+
+func (s *Server) handleUsers(req *wsRequest, sess *app.Session) wsResponse {
+	switch req.Action {
+	case "user_list":
+		users, err := app.ListUsers()
+		if err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: users}
+	case "user_create":
+		var p struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+			Role     string `json:"role"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+		}
+		if p.Role == "" {
+			p.Role = app.RoleUser
+		}
+		u, err := app.CreateUser(p.Username, p.Password, p.Role)
+		if err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		u.PasswordHash = ""
+		u.TOTPSecret = ""
+		return wsResponse{ID: req.ID, OK: true, Data: u}
+	case "user_update":
+		var p struct {
+			ID      int64   `json:"id"`
+			Role    *string `json:"role"`
+			Enabled *bool   `json:"enabled"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+		}
+		if err := app.UpdateUser(p.ID, p.Role, p.Enabled); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		if p.Enabled != nil && !*p.Enabled {
+			app.InvalidateUserSessions(p.ID)
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
+	case "user_reset_password":
+		var p struct {
+			ID       int64  `json:"id"`
+			Password string `json:"password"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+		}
+		if err := app.ResetUserPassword(p.ID, p.Password); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		app.InvalidateUserSessions(p.ID)
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
+	case "user_clear_totp":
+		var p struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+		}
+		if err := app.ClearUserTOTP(p.ID); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
+	case "user_delete":
+		var p struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+		}
+		if err := app.DeleteUser(p.ID, sess.UserID); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		app.InvalidateUserSessions(p.ID)
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
+	default:
+		return wsResponse{ID: req.ID, OK: false, Error: "unknown action"}
+	}
+}
+
+func (s *Server) handleSavedQueries(req *wsRequest) wsResponse {
+	switch req.Action {
+	case "saved_query_list":
+		var p struct {
+			Engine string `json:"engine"`
+		}
+		_ = json.Unmarshal(req.Payload, &p)
+		if p.Engine == "" {
+			p.Engine = req.Engine
+		}
+		list, err := app.ListSavedQueries(p.Engine)
+		if err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"queries": list}}
+	case "saved_query_create":
+		var p struct {
+			Engine string `json:"engine"`
+			Name   string `json:"name"`
+			SQL    string `json:"sql"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+		}
+		if p.Engine == "" {
+			p.Engine = req.Engine
+		}
+		q, err := app.CreateSavedQuery(p.Engine, p.Name, p.SQL)
+		if err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: q}
+	case "saved_query_update":
+		var p struct {
+			ID     int64  `json:"id"`
+			Engine string `json:"engine"`
+			Name   string `json:"name"`
+			SQL    string `json:"sql"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+		}
+		if p.Engine == "" {
+			p.Engine = req.Engine
+		}
+		q, err := app.UpdateSavedQuery(p.ID, p.Engine, p.Name, p.SQL)
+		if err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: q}
+	case "saved_query_delete":
+		var p struct {
+			ID     int64  `json:"id"`
+			Engine string `json:"engine"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+		}
+		if p.Engine == "" {
+			p.Engine = req.Engine
+		}
+		if err := app.DeleteSavedQuery(p.ID, p.Engine); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
+	default:
+		return wsResponse{ID: req.ID, OK: false, Error: "unknown action"}
+	}
+}
+
+func (s *Server) handleEngine(ctx context.Context, req *wsRequest) wsResponse {
+	switch req.Action {
+	case "list_engines":
+		return wsResponse{ID: req.ID, OK: true, Data: s.reg.List()}
+	case "health":
+		eng, ok := s.reg.Get(req.Engine)
+		if !ok {
+			return wsResponse{ID: req.ID, OK: false, Error: "engine not found"}
+		}
+		if err := eng.Health(ctx); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"status": "ok"}}
+	case "browse":
+		eng, ok := s.reg.Get(req.Engine)
+		if !ok {
+			return wsResponse{ID: req.ID, OK: false, Error: "engine not found"}
+		}
+		var path engine.BrowsePath
+		if len(req.Path) > 0 {
+			_ = json.Unmarshal(req.Path, &path)
+		}
+		res, err := eng.Browse(ctx, path)
+		if err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: res}
+	case "query":
+		eng, ok := s.reg.Get(req.Engine)
+		if !ok {
+			return wsResponse{ID: req.ID, OK: false, Error: "engine not found"}
+		}
+		var q engine.QueryRequest
+		if err := json.Unmarshal(req.Payload, &q); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+		}
+		res, err := eng.Query(ctx, q)
+		if err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: res}
+	case "mutate":
+		eng, ok := s.reg.Get(req.Engine)
+		if !ok {
+			return wsResponse{ID: req.ID, OK: false, Error: "engine not found"}
+		}
+		var m engine.MutateRequest
+		if err := json.Unmarshal(req.Payload, &m); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+		}
+		res, err := eng.Mutate(ctx, m)
+		if err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: res}
+	default:
+		return wsResponse{ID: req.ID, OK: false, Error: fmt.Sprintf("unknown action: %s", req.Action)}
+	}
+}
