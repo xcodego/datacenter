@@ -117,11 +117,11 @@ func (e *esEngine) Query(ctx context.Context, req QueryRequest) (*QueryResult, e
 	if req.Index == "" {
 		return nil, fmt.Errorf("index required")
 	}
+	limit := defaultLimit(req.Limit)
 	var body io.Reader
 	if len(req.DSL) > 0 {
 		body = bytes.NewReader(req.DSL)
 	} else {
-		limit := defaultLimit(req.Limit)
 		q := map[string]any{"query": map[string]any{"match_all": map[string]any{}}, "size": limit, "from": req.Offset}
 		b, _ := json.Marshal(q)
 		body = bytes.NewReader(b)
@@ -141,7 +141,65 @@ func (e *esEngine) Query(ctx context.Context, req QueryRequest) (*QueryResult, e
 	}
 	var parsed map[string]any
 	_ = json.Unmarshal(raw, &parsed)
-	return &QueryResult{Raw: parsed, Limit: defaultLimit(req.Limit), Offset: req.Offset}, nil
+	docs, total := esHitsToDocs(parsed)
+	offset := req.Offset
+	hasMore := offset+len(docs) < total
+	return &QueryResult{
+		Docs:    docs,
+		Raw:     parsed,
+		Limit:   limit,
+		Offset:  offset,
+		HasMore: hasMore,
+	}, nil
+}
+
+func esHitsToDocs(parsed map[string]any) ([]map[string]any, int) {
+	hitsWrap, _ := parsed["hits"].(map[string]any)
+	if hitsWrap == nil {
+		return nil, 0
+	}
+	total := esHitTotal(hitsWrap["total"])
+	rawHits, _ := hitsWrap["hits"].([]any)
+	docs := make([]map[string]any, 0, len(rawHits))
+	for _, h := range rawHits {
+		hit, _ := h.(map[string]any)
+		if hit == nil {
+			continue
+		}
+		doc := map[string]any{}
+		if id, ok := hit["_id"]; ok {
+			doc["_id"] = id
+		}
+		if score, ok := hit["_score"]; ok {
+			doc["_score"] = score
+		}
+		if src, ok := hit["_source"].(map[string]any); ok {
+			for k, v := range src {
+				doc[k] = v
+			}
+		} else if src, ok := hit["_source"]; ok {
+			doc["_source"] = src
+		}
+		docs = append(docs, doc)
+	}
+	return docs, total
+}
+
+func esHitTotal(v any) int {
+	switch t := v.(type) {
+	case float64:
+		return int(t)
+	case int:
+		return t
+	case map[string]any:
+		switch n := t["value"].(type) {
+		case float64:
+			return int(n)
+		case int:
+			return n
+		}
+	}
+	return 0
 }
 
 func (e *esEngine) Mutate(ctx context.Context, req MutateRequest) (*MutateResult, error) {
@@ -149,6 +207,70 @@ func (e *esEngine) Mutate(ctx context.Context, req MutateRequest) (*MutateResult
 		return nil, fmt.Errorf("index required")
 	}
 	switch strings.ToLower(req.Op) {
+	case "create_index":
+		body := bytes.NewReader(req.Document)
+		if len(req.Document) == 0 {
+			body = bytes.NewReader([]byte(`{}`))
+		}
+		res, err := e.client.Indices.Create(
+			req.Index,
+			e.client.Indices.Create.WithContext(ctx),
+			e.client.Indices.Create.WithBody(body),
+		)
+		if err != nil {
+			return nil, err
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		if res.IsError() {
+			return nil, fmt.Errorf("%s", string(b))
+		}
+		return &MutateResult{Affected: 1, Message: string(b)}, nil
+	case "put_mapping":
+		if len(req.Document) == 0 {
+			return nil, fmt.Errorf("document (mapping) required")
+		}
+		payload := req.Document
+		// Accept either {"properties":{...}} or full {"mappings":{"properties":{...}}}
+		var probe map[string]any
+		if err := json.Unmarshal(payload, &probe); err == nil {
+			if _, hasProps := probe["properties"]; !hasProps {
+				if m, ok := probe["mappings"].(map[string]any); ok {
+					if props, ok := m["properties"]; ok {
+						wrapped, _ := json.Marshal(map[string]any{"properties": props})
+						payload = wrapped
+					}
+				}
+			}
+		}
+		res, err := e.client.Indices.PutMapping(
+			[]string{req.Index},
+			bytes.NewReader(payload),
+			e.client.Indices.PutMapping.WithContext(ctx),
+		)
+		if err != nil {
+			return nil, err
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		if res.IsError() {
+			return nil, fmt.Errorf("%s", string(b))
+		}
+		return &MutateResult{Affected: 1, Message: string(b)}, nil
+	case "delete_index":
+		res, err := e.client.Indices.Delete(
+			[]string{req.Index},
+			e.client.Indices.Delete.WithContext(ctx),
+		)
+		if err != nil {
+			return nil, err
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		if res.IsError() {
+			return nil, fmt.Errorf("%s", string(b))
+		}
+		return &MutateResult{Affected: 1, Message: string(b)}, nil
 	case "index", "insert":
 		body := bytes.NewReader(req.Document)
 		var (

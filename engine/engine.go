@@ -18,6 +18,7 @@ type BrowsePath struct {
 	Queue      string `json:"queue,omitempty"`
 	VHost      string `json:"vhost,omitempty"`
 	Key        string `json:"key,omitempty"`
+	GroupID    string `json:"group_id,omitempty"`
 	// Kind selects object category when listing, e.g. "materialized_view" for Doris async MVs.
 	Kind string `json:"kind,omitempty"`
 }
@@ -47,6 +48,7 @@ type QueryRequest struct {
 	DSL        json.RawMessage `json:"dsl,omitempty"`
 	Limit      int             `json:"limit,omitempty"`
 	Offset     int             `json:"offset,omitempty"`
+	Partition  int             `json:"partition,omitempty"`
 	Database   string          `json:"database,omitempty"`
 	Table      string          `json:"table,omitempty"`
 	Collection string          `json:"collection,omitempty"`
@@ -56,6 +58,7 @@ type QueryRequest struct {
 	Queue      string          `json:"queue,omitempty"`
 	Bucket     string          `json:"bucket,omitempty"`
 	Key        string          `json:"key,omitempty"`
+	GroupID    string          `json:"group_id,omitempty"`
 }
 
 type QueryResult struct {
@@ -81,11 +84,13 @@ type MutateRequest struct {
 	DocID      string          `json:"doc_id,omitempty"`
 	Document   json.RawMessage `json:"document,omitempty"`
 	Filter     json.RawMessage `json:"filter,omitempty"`
-	Topic      string          `json:"topic,omitempty"`
-	Queue      string          `json:"queue,omitempty"`
-	Bucket     string          `json:"bucket,omitempty"`
-	Body       string          `json:"body,omitempty"`
-	ContentType string         `json:"content_type,omitempty"`
+	Topic       string          `json:"topic,omitempty"`
+	Queue       string          `json:"queue,omitempty"`
+	Bucket      string          `json:"bucket,omitempty"`
+	Body        string          `json:"body,omitempty"`
+	ContentType string          `json:"content_type,omitempty"`
+	GroupID     string          `json:"group_id,omitempty"`
+	Partition   int             `json:"partition,omitempty"`
 }
 
 type MutateResult struct {

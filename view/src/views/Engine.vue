@@ -13,8 +13,8 @@
       <div class="engine-tree">
         <div style="margin-bottom:8px;font-weight:600">导航</div>
 
-        <!-- 对象列表：加号展开后再搜索 -->
-        <div class="tree-node">
+        <!-- 对象列表：加号展开后再搜索（redis 等仅 queries 引擎不展示） -->
+        <div v-if="caps.objects" class="tree-node">
           <div class="tree-node-label" @click="tablesExpanded = !tablesExpanded">
             <el-icon class="tree-caret">
               <Plus v-if="!tablesExpanded" />
@@ -32,7 +32,9 @@
               style="margin-bottom: 8px"
             />
             <div v-if="caps.createTable" style="display:flex;gap:6px;margin-bottom:8px">
-              <el-button type="primary" size="small" style="flex:1" @click="startCreateTable">新增表</el-button>
+              <el-button type="primary" size="small" style="flex:1" @click="startCreateTable">
+                {{ caps.objectKind === 'index' ? '新增 index' : caps.objectKind === 'topic' ? '新增 topic' : '新增表' }}
+              </el-button>
               <el-button
                 v-if="panel === 'create'"
                 size="small"
@@ -45,7 +47,7 @@
                 v-if="panel === 'create'"
                 class="nav-table-item active"
               >
-                {{ newTableName.trim() || '新建表…' }}
+                {{ newTableName.trim() || (caps.objectKind === 'index' ? '新建 index…' : caps.objectKind === 'topic' ? '新建 topic…' : '新建表…') }}
               </div>
               <div
                 v-for="t in filteredTables"
@@ -160,43 +162,6 @@
           </div>
         </div>
 
-        <!-- queries：加号展开 -->
-        <div class="tree-node">
-          <div class="tree-node-label" @click="queriesExpanded = !queriesExpanded">
-            <el-icon class="tree-caret">
-              <Plus v-if="!queriesExpanded" />
-              <Minus v-else />
-            </el-icon>
-            <span>queries</span>
-            <span class="tree-count">({{ savedQueries.length }})</span>
-          </div>
-          <div v-show="queriesExpanded" class="tree-children">
-            <el-input
-              v-model="queryKeyword"
-              clearable
-              size="small"
-              placeholder="搜索 query"
-              style="margin-bottom: 8px"
-            />
-            <el-button type="primary" size="small" style="width:100%;margin-bottom:8px" @click="startCreateQuery">
-              新增 query
-            </el-button>
-            <div class="nav-table-list">
-              <div
-                v-for="q in filteredQueries"
-                :key="q.id"
-                class="nav-table-item"
-                :class="{ active: panel === 'query' && currentQueryId === q.id }"
-                @click="selectQuery(q)"
-              >
-                {{ q.name }}
-              </div>
-              <div v-if="!filteredQueries.length" class="nav-empty">
-                {{ queryKeyword.trim() ? '无匹配 query' : '暂无 query' }}
-              </div>
-            </div>
-          </div>
-        </div>
       </div>
 
       <div class="engine-work">
@@ -219,6 +184,9 @@
             <span style="color:#909399;font-size:12px">
               ⌘/Ctrl + Enter：有选中执行选中，否则执行全部
               <template v-if="caps.queryLang === 'mongo-js'">（mongo shell JS）</template>
+              <template v-else-if="caps.queryLang === 'es-dsl'">（Dev Tools：GET/PUT/POST/DELETE）</template>
+              <template v-else-if="caps.queryLang === 'redis'">（Redis 命令，一行一条；禁止 KEYS/管理命令）</template>
+              <template v-else-if="caps.queryLang === 'kafka'">（JSON：consume / produce）</template>
             </span>
           </div>
           <div
@@ -947,18 +915,20 @@
         <template v-else-if="panel === 'create' || (panel === 'table' && currentTable)">
           <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
             <template v-if="panel === 'create'">
-              <el-tag type="success">新建表</el-tag>
+              <el-tag type="success">
+                {{ caps.objectKind === 'index' ? '新建 index' : caps.objectKind === 'topic' ? '新建 topic' : '新建表' }}
+              </el-tag>
               <el-input
                 v-model="newTableName"
                 size="small"
-                placeholder="表名"
+                :placeholder="caps.objectKind === 'index' ? 'index 名' : caps.objectKind === 'topic' ? 'topic 名' : '表名'"
                 style="width:220px"
               />
             </template>
             <template v-else>
               <el-tag type="warning">{{ currentTable }}</el-tag>
-              <el-tag type="info">结构</el-tag>
-              <el-button link type="primary" :loading="running" @click="loadTable">刷新</el-button>
+              <el-tag type="info">{{ caps.objectKind === 'topic' ? 'topic' : (caps.objectKind === 'index' ? 'mapping' : '结构') }}</el-tag>
+              <el-button link type="primary" :loading="running" @click="caps.objectKind === 'topic' ? loadKafkaTopic() : loadTable()">刷新</el-button>
               <el-button
                 v-if="caps.createTable"
                 link
@@ -973,13 +943,293 @@
               :loading="running"
               @click="saveSchema"
             >
-              {{ panel === 'create' ? '创建表' : '保存更改' }}
+              {{
+                panel === 'create'
+                  ? (caps.objectKind === 'index' ? '创建 index' : caps.objectKind === 'topic' ? '创建 topic' : '创建表')
+                  : '保存更改'
+              }}
             </el-button>
           </div>
           <div v-if="error" style="color:#f56c6c;margin-bottom:8px">{{ error }}</div>
-          <template v-if="caps.objectKind === 'collection'">
+          <template v-if="caps.objectKind === 'topic' && panel === 'create'">
             <div style="margin-bottom:8px;color:#909399;font-size:13px">
-              Mongo collection 无固定字段定义；数据查询请用 queries（mongo shell JS）
+              副本数不能超过 broker 数量；参数已填 Kafka 常见默认值，可按需修改。
+            </div>
+            <div style="margin-bottom:6px;font-weight:600">参数</div>
+            <el-table :data="kafkaCommonConfigRows" border stripe size="small" table-layout="fixed">
+              <el-table-column prop="name" label="Config" width="200" show-overflow-tooltip />
+              <el-table-column label="Value" width="260">
+                <template #default="{ row }">
+                  <el-select
+                    v-if="row.name === 'cleanup.policy'"
+                    v-model="row.value"
+                    size="small"
+                    style="width:100%"
+                  >
+                    <el-option v-for="p in kafkaCommonPresets(row.name)" :key="p" :label="p" :value="p" />
+                  </el-select>
+                  <el-select
+                    v-else
+                    v-model="row.value"
+                    size="small"
+                    filterable
+                    allow-create
+                    default-first-option
+                    clearable
+                    style="width:100%"
+                    :placeholder="kafkaCommonValuePlaceholder(row.name)"
+                  >
+                    <el-option v-for="p in kafkaCommonPresets(row.name)" :key="p" :label="p" :value="p" />
+                  </el-select>
+                </template>
+              </el-table-column>
+              <el-table-column prop="desc" label="含义" min-width="260" show-overflow-tooltip />
+              <el-table-column label="操作" width="72" fixed="right">
+                <template #default="{ row }">
+                  <el-button
+                    v-if="row.added"
+                    link
+                    type="danger"
+                    @click="removeKafkaExtraConfig(row)"
+                  >移除</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+            <div class="kafka-extra-configs">
+              <div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap">
+                <el-select
+                  v-model="kafkaExtraConfigToAdd"
+                  size="small"
+                  filterable
+                  clearable
+                  placeholder="添加参数"
+                  style="width:420px"
+                  popper-class="kafka-config-select-dropdown"
+                >
+                  <el-option
+                    v-for="n in kafkaCreateExtraConfigOptions"
+                    :key="n"
+                    :label="n"
+                    :value="n"
+                  >
+                    <div class="kafka-config-option">
+                      <div class="kafka-config-option-name">{{ n }}</div>
+                      <div v-if="kafkaConfigDesc(n)" class="kafka-config-option-desc">{{ kafkaConfigDesc(n) }}</div>
+                    </div>
+                  </el-option>
+                </el-select>
+                <el-button type="primary" size="small" :disabled="!kafkaExtraConfigToAdd" @click="addKafkaExtraConfig">
+                  添加
+                </el-button>
+              </div>
+              <div v-if="kafkaExtraConfigToAdd && kafkaConfigDesc(kafkaExtraConfigToAdd)" class="kafka-config-selected-desc">
+                {{ kafkaConfigDesc(kafkaExtraConfigToAdd) }}
+              </div>
+            </div>
+          </template>
+          <template v-else-if="caps.objectKind === 'topic'">
+            <el-tabs v-model="kafkaTopicTab">
+              <el-tab-pane label="消费组" name="groups">
+                <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <el-button type="primary" size="small" :disabled="running" @click="startCreateGroup">新增消费组</el-button>
+                  <el-button size="small" :loading="running" @click="loadTopicGroups">刷新</el-button>
+                  <span style="color:#909399;font-size:13px">仅显示与当前 topic 相关的消费组</span>
+                </div>
+                <div v-if="creatingGroup" style="margin-bottom:12px;padding:12px;border:1px solid #ebeef5;border-radius:6px">
+                  <div style="margin-bottom:8px;color:#909399;font-size:13px">
+                    通过对当前 topic 各分区提交初始 offset 建立消费组。
+                  </div>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                    <el-input v-model="newGroupId" size="small" placeholder="group id" style="width:220px" />
+                    <el-radio-group v-model="createGroupForm.offset" size="small">
+                      <el-radio-button value="earliest">earliest</el-radio-button>
+                      <el-radio-button value="latest">latest</el-radio-button>
+                    </el-radio-group>
+                    <el-button type="success" size="small" :loading="running" @click="saveCreateGroup">创建</el-button>
+                    <el-button size="small" @click="cancelCreateGroup">取消</el-button>
+                  </div>
+                </div>
+                <el-table :data="topicGroupRows" border stripe size="small">
+                  <el-table-column prop="name" label="Group ID" min-width="180" show-overflow-tooltip />
+                  <el-table-column prop="state" label="State" width="110" />
+                  <el-table-column prop="member_count" label="Members" width="90" />
+                  <el-table-column label="Lag" width="100">
+                    <template #default="{ row }">{{ row.total_lag == null ? '-' : row.total_lag }}</template>
+                  </el-table-column>
+                  <el-table-column label="位点" min-width="280">
+                    <template #default="{ row }">
+                      <span v-if="!row.offsets?.length" style="color:#909399">-</span>
+                      <div v-else class="kafka-group-offsets">
+                        <div v-for="o in row.offsets" :key="o.partition">
+                          p{{ o.partition }}: {{ o.committed_display }}
+                          <span style="color:#909399">
+                            ({{ o.first_offset }}/{{ o.last_offset }}{{ o.lag == null ? '' : `, lag ${o.lag}` }})
+                          </span>
+                        </div>
+                      </div>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="180" fixed="right">
+                    <template #default="{ row }">
+                      <el-button link type="primary" @click="openSetOffsets(row)">设置 offset</el-button>
+                      <el-button link type="danger" @click="deleteGroupById(row.name)">删除</el-button>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </el-tab-pane>
+              <el-tab-pane label="数据" name="data">
+                <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <span>分区</span>
+                  <el-select v-model="kafkaDataForm.partition" size="small" style="width:100px">
+                    <el-option
+                      v-for="p in kafkaDataPartitionOptions"
+                      :key="p"
+                      :label="String(p)"
+                      :value="p"
+                    />
+                  </el-select>
+                  <span>起始 offset</span>
+                  <el-input
+                    v-model="kafkaDataForm.startOffset"
+                    size="small"
+                    clearable
+                    style="width:160px"
+                    placeholder="earliest / latest / 数字"
+                    @keyup.enter="loadKafkaData(true)"
+                  />
+                  <el-button link type="primary" size="small" @click="kafkaDataForm.startOffset = 'earliest'">earliest</el-button>
+                  <el-button link type="primary" size="small" @click="kafkaDataForm.startOffset = 'latest'">latest</el-button>
+                  <el-button type="primary" size="small" :loading="kafkaDataLoading" @click="loadKafkaData(true)">
+                    查询
+                  </el-button>
+                  <el-button
+                    size="small"
+                    :disabled="kafkaDataLoading || !kafkaDataHasMore"
+                    :loading="kafkaDataLoading"
+                    @click="loadKafkaData(false)"
+                  >
+                    下一页
+                  </el-button>
+                  <span style="color:#909399;font-size:13px">按 offset 升序 · 每页 100 条</span>
+                </div>
+                <el-table
+                  :data="kafkaDataRows"
+                  border
+                  stripe
+                  size="small"
+                  empty-text="暂无数据"
+                >
+                  <el-table-column prop="partition" label="Partition" width="100" />
+                  <el-table-column prop="offset" label="Offset" width="120" />
+                  <el-table-column prop="key" label="Key" width="100" show-overflow-tooltip>
+                    <template #default="{ row }">
+                      <span class="kafka-data-cell" @dblclick.stop="openKafkaDataCell('Key', row.key)">{{ row.key }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="value" label="Value" min-width="280">
+                    <template #default="{ row }">
+                      <span class="kafka-data-cell" @dblclick.stop="openKafkaDataCell('Value', row.value)">{{ row.value }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="time" label="Time" width="180" />
+                </el-table>
+                <div v-if="kafkaDataRows.length" style="margin-top:8px;color:#909399;font-size:13px">
+                  本页 {{ kafkaDataRows.length }} 条
+                  <template v-if="kafkaDataRows.length">
+                    · offset {{ kafkaDataRows[0].offset }} → {{ kafkaDataRows[kafkaDataRows.length - 1].offset }}
+                  </template>
+                  <template v-if="kafkaDataHasMore"> · 还有更多</template>
+                </div>
+              </el-tab-pane>
+              <el-tab-pane label="详情" name="configs">
+                <div style="margin-bottom:8px;color:#909399;font-size:13px">
+                  含 partitions / replication.factor；partitions 创建后只能增加。清空参数并保存表示删除覆盖值（恢复默认）。
+                </div>
+                <el-table :data="kafkaCommonConfigRows" border stripe size="small" table-layout="fixed">
+                  <el-table-column prop="name" label="Config" width="200" show-overflow-tooltip />
+                  <el-table-column label="Value" width="260">
+                    <template #default="{ row }">
+                      <el-select
+                        v-if="row.name === 'cleanup.policy'"
+                        v-model="row.value"
+                        size="small"
+                        style="width:100%"
+                        :disabled="row.read_only || row.sensitive"
+                      >
+                        <el-option v-for="p in kafkaCommonPresets(row.name)" :key="p" :label="p" :value="p" />
+                      </el-select>
+                      <el-select
+                        v-else
+                        v-model="row.value"
+                        size="small"
+                        filterable
+                        allow-create
+                        default-first-option
+                        clearable
+                        style="width:100%"
+                        :disabled="row.read_only || row.sensitive"
+                        :placeholder="kafkaCommonValuePlaceholder(row.name)"
+                      >
+                        <el-option v-for="p in kafkaCommonPresets(row.name)" :key="p" :label="p" :value="p" />
+                      </el-select>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="desc" label="含义" min-width="220" show-overflow-tooltip />
+                  <el-table-column prop="source_name" label="Source" width="110" show-overflow-tooltip />
+                  <el-table-column label="操作" width="120" fixed="right">
+                    <template #default="{ row }">
+                      <el-button
+                        v-if="!row.read_only && !row.sensitive && row.value !== row.originValue"
+                        link
+                        type="primary"
+                        @click="row.value = row.originValue"
+                      >还原</el-button>
+                      <el-button
+                        v-if="row.added"
+                        link
+                        type="danger"
+                        @click="removeKafkaExtraConfig(row)"
+                      >移除</el-button>
+                    </template>
+                  </el-table-column>
+                </el-table>
+                <div class="kafka-extra-configs">
+                  <div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap">
+                    <el-select
+                      v-model="kafkaExtraConfigToAdd"
+                      size="small"
+                      filterable
+                      clearable
+                      placeholder="添加参数"
+                      style="width:420px"
+                      popper-class="kafka-config-select-dropdown"
+                    >
+                      <el-option
+                        v-for="n in kafkaExtraConfigOptions"
+                        :key="n"
+                        :label="n"
+                        :value="n"
+                      >
+                        <div class="kafka-config-option">
+                          <div class="kafka-config-option-name">{{ n }}</div>
+                          <div v-if="kafkaConfigDesc(n)" class="kafka-config-option-desc">{{ kafkaConfigDesc(n) }}</div>
+                        </div>
+                      </el-option>
+                    </el-select>
+                    <el-button type="primary" size="small" :disabled="!kafkaExtraConfigToAdd" @click="addKafkaExtraConfig">
+                      添加
+                    </el-button>
+                  </div>
+                  <div v-if="kafkaExtraConfigToAdd && kafkaConfigDesc(kafkaExtraConfigToAdd)" class="kafka-config-selected-desc">
+                    {{ kafkaConfigDesc(kafkaExtraConfigToAdd) }}
+                  </div>
+                </div>
+              </el-tab-pane>
+            </el-tabs>
+          </template>
+          <template v-else-if="caps.objectKind === 'collection'">
+            <div style="margin-bottom:8px;color:#909399;font-size:13px">
+              Mongo collection 无固定字段定义
             </div>
             <el-tabs v-model="mongoTab">
               <el-tab-pane label="索引" name="indexes">
@@ -1079,6 +1329,52 @@
               </el-tab-pane>
             </el-tabs>
           </template>
+          <template v-else-if="caps.objectKind === 'index'">
+            <div style="margin-bottom:8px;color:#909399;font-size:13px">
+              Elasticsearch mapping：已有字段不可改类型/删除；可追加新字段。
+            </div>
+            <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <el-button type="primary" size="small" :disabled="running" @click="addEsField">
+                新增字段
+              </el-button>
+            </div>
+            <el-table :data="schemaRows" row-key="key" border stripe max-height="560">
+              <el-table-column label="字段名" min-width="200">
+                <template #default="{ row }">
+                  <el-input
+                    v-model="row.name"
+                    size="small"
+                    :disabled="!row.isNew"
+                    placeholder="字段名，如 title"
+                  />
+                </template>
+              </el-table-column>
+              <el-table-column label="类型" min-width="180">
+                <template #default="{ row }">
+                  <el-select
+                    v-model="row.type"
+                    size="small"
+                    filterable
+                    allow-create
+                    :disabled="!row.isNew"
+                    style="width:100%"
+                  >
+                    <el-option v-for="t in esFieldTypes" :key="t" :label="t" :value="t" />
+                  </el-select>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="90" fixed="right">
+                <template #default="{ $index, row }">
+                  <el-button
+                    link
+                    type="danger"
+                    :disabled="!row.isNew"
+                    @click="schemaRows.splice($index, 1)"
+                  >删除</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </template>
           <template v-else>
           <div
             v-if="!canEditSchema && panel === 'table'"
@@ -1088,8 +1384,7 @@
               {{ engine?.type === 'risingwave' ? '字段只读；可在「索引」页增删二级索引' : '字段只读；可在「索引」页编辑跳数索引' }}
             </template>
             <template v-else>
-              该引擎结构只读，DDL 请在 queries 中执行
-              <el-button link type="primary" @click="startQueryForObject">新建 query</el-button>
+              该引擎结构只读
             </template>
           </div>
           <div
@@ -1700,8 +1995,8 @@
         <el-empty
           v-else
           :description="caps.mviews
-            ? `请选择 ${caps.objectLabel} / mviews / queries`
-            : `请选择 ${caps.objectLabel} 下的对象，或 queries 下的语句`"
+            ? `请选择 ${caps.objectLabel} / mviews`
+            : `请选择 ${caps.objectLabel} 下的对象`"
         />
       </div>
     </div>
@@ -1747,7 +2042,7 @@
 
     <el-dialog
       v-model="sqlDialogVisible"
-      :title="sqlAction.startsWith('drop') ? '确认删除' : '确认执行 SQL'"
+      :title="confirmDialogTitle"
       width="720px"
       destroy-on-close
       :close-on-click-modal="false"
@@ -1755,11 +2050,11 @@
       :show-close="!running"
       :before-close="beforeSQLDialogClose"
     >
-      <div style="margin-bottom:8px;color:#909399;font-size:13px">可直接编辑下方 SQL，确认后按语句顺序执行</div>
+      <div style="margin-bottom:8px;color:#909399;font-size:13px">{{ confirmDialogHint }}</div>
       <div class="sql-editor-wrap">
         <Codemirror
           v-model="confirmSQL"
-          :extensions="sqlExtensions"
+          :extensions="confirmEditorExtensions"
           :disabled="running"
           :style="{ height: execSteps.length ? '200px' : '360px' }"
         />
@@ -1815,10 +2110,72 @@
         >{{ execCanceling ? '取消中…' : '取消执行' }}</el-button>
         <el-button v-else :disabled="running" @click="sqlDialogVisible = false">取消</el-button>
         <el-button
-          :type="sqlAction.startsWith('drop') ? 'danger' : 'primary'"
+          :type="sqlAction.startsWith('drop') || sqlAction === 'es-delete-index' || sqlAction === 'kafka-delete-group' || sqlAction === 'kafka-delete-topic' ? 'danger' : 'primary'"
           :loading="running"
           @click="executeConfirmSQL"
-        >{{ sqlAction.startsWith('drop') ? '确认删除' : '确认执行' }}</el-button>
+        >{{ sqlAction.startsWith('drop') || sqlAction === 'es-delete-index' || sqlAction === 'kafka-delete-group' || sqlAction === 'kafka-delete-topic' ? '确认删除' : '确认执行' }}</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="kafkaDataCellVisible"
+      :title="kafkaDataCellTitle"
+      width="720px"
+      destroy-on-close
+    >
+      <pre class="kafka-data-cell-pre">{{ kafkaDataCellContent }}</pre>
+      <template #footer>
+        <el-button type="primary" @click="kafkaDataCellVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="setOffsetDialogVisible"
+      :title="`设置 Offset${setOffsetGroupId ? ' · ' + setOffsetGroupId : ''}`"
+      width="900px"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
+      <div style="margin-bottom:8px;color:#909399;font-size:13px">
+        提交的是下一次要消费的 offset。可改「新 Offset」或「移动量」，二者联动；移动量默认 0，正数向后、负数向前。
+      </div>
+      <el-table :data="setOffsetRows" border stripe max-height="420" size="small">
+        <el-table-column prop="topic" label="Topic" min-width="130" />
+        <el-table-column prop="partition" label="Partition" width="90" />
+        <el-table-column label="当前" width="110">
+          <template #default="{ row }">{{ row.committed_display }}</template>
+        </el-table-column>
+        <el-table-column label="新 Offset" min-width="160">
+          <template #default="{ row }">
+            <el-input
+              v-model="row.newOffset"
+              size="small"
+              placeholder="earliest / latest / 数字"
+              @input="onSetOffsetNewChange(row)"
+            />
+          </template>
+        </el-table-column>
+        <el-table-column label="移动量" width="120">
+          <template #default="{ row }">
+            <el-input
+              v-model="row.moveDelta"
+              size="small"
+              placeholder="0"
+              :disabled="row.committed_offset == null"
+              @input="onSetOffsetMoveChange(row)"
+            />
+          </template>
+        </el-table-column>
+        <el-table-column label="快捷" width="160">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="applySetOffsetShortcut(row, 'earliest')">earliest</el-button>
+            <el-button link type="primary" @click="applySetOffsetShortcut(row, 'latest')">latest</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="setOffsetDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="running" @click="confirmSetOffsets">确认提交</el-button>
       </template>
     </el-dialog>
   </div>
@@ -1845,6 +2202,7 @@ import {
   validateMongoShell,
   type MongoParsed,
 } from '@/utils/mongoShell'
+import { redisCompletionSource } from '@/utils/redisCommands'
 
 type ColumnDef = {
   key: string
@@ -1925,8 +2283,22 @@ const canSaveSchema = computed(
   () =>
     canEditSchema.value ||
     (caps.value.indexEdit && panel.value === 'table' && !!currentTable.value) ||
-    (caps.value.objectKind === 'collection' && panel.value === 'table' && !!currentTable.value),
+    (caps.value.objectKind === 'collection' && panel.value === 'table' && !!currentTable.value) ||
+    (caps.value.objectKind === 'index' && panel.value === 'table' && !!currentTable.value) ||
+    (caps.value.objectKind === 'topic' && panel.value === 'table' && !!currentTable.value),
 )
+const esFieldTypes = [
+  'text',
+  'keyword',
+  'long',
+  'integer',
+  'double',
+  'float',
+  'boolean',
+  'date',
+  'object',
+  'nested',
+]
 const currentTable = ref('')
 const newTableName = ref('')
 const allTableNames = ref<string[]>([])
@@ -2229,6 +2601,375 @@ const sinkTab = ref<'info' | 'columns' | 'ddl'>('ddl')
 const sinkInfo = ref<Record<string, any>>({})
 const sinkCreateSQL = ref('')
 
+// ---- Kafka topic / consumer group ----
+type KafkaConfigRow = {
+  name: string
+  /** 界面展示/编辑值（常用参数为易读格式，如 7d / 10gb） */
+  value: string
+  /** 界面还原用的展示值 */
+  originValue: string
+  /** 服务端原始值，用于提交对比 */
+  rawOrigin?: string
+  read_only: boolean
+  sensitive: boolean
+  source_name: string
+  placeholder?: string
+  desc?: string
+  /** 用户手动添加的参数（可从常用参数表移除） */
+  added?: boolean
+}
+type KafkaConfigMeta = { defaultValue: string; desc: string }
+/** Kafka topic 参数默认值与含义（Apache Kafka 常见默认） */
+const kafkaConfigMeta: Record<string, KafkaConfigMeta> = {
+  partitions: { defaultValue: '3', desc: '分区数（创建后只能增加，不能减少）' },
+  'replication.factor': {
+    defaultValue: '3',
+    desc: '副本数（不能超过 broker 数量；创建后不可直接修改）',
+  },
+  'cleanup.policy': { defaultValue: 'delete', desc: '日志清理策略：delete / compact / delete,compact' },
+  'compression.type': { defaultValue: 'producer', desc: '最终压缩类型：uncompressed/zstd/lz4/snappy/gzip/producer' },
+  'delete.retention.ms': { defaultValue: '86400000', desc: 'compact 时删除标记（tombstone）保留时间（毫秒）' },
+  'file.delete.delay.ms': { defaultValue: '60000', desc: '文件从文件系统删除前的等待时间（毫秒）' },
+  'flush.messages': { defaultValue: '9223372036854775807', desc: '强制 fsync 前累积的消息数' },
+  'flush.ms': { defaultValue: '9223372036854775807', desc: '强制 fsync 的时间间隔（毫秒）' },
+  'follower.replication.throttled.replicas': { defaultValue: '', desc: '受限流的 follower 副本列表' },
+  'index.interval.bytes': { defaultValue: '4096', desc: '新增索引项的字节间隔' },
+  'leader.replication.throttled.replicas': { defaultValue: '', desc: '受限流的 leader 副本列表' },
+  'local.retention.bytes': { defaultValue: '-2', desc: '开启远程存储时本地保留字节数（沿用 = 跟随 retention.bytes）' },
+  'local.retention.ms': { defaultValue: '-2', desc: '开启远程存储时本地保留时间（沿用 = 跟随 retention.ms）' },
+  'max.compaction.lag.ms': { defaultValue: '9223372036854775807', desc: '消息在可压缩前允许的最大延迟（毫秒）' },
+  'max.message.bytes': { defaultValue: '1048588', desc: '单条消息（batch）最大字节数' },
+  'message.downconversion.enable': { defaultValue: 'true', desc: '是否允许向低版本消费者降级消息格式' },
+  'message.format.version': { defaultValue: '3.0-IV1', desc: '消息格式版本（通常无需改）' },
+  'message.timestamp.after.max.ms': { defaultValue: '9223372036854775807', desc: '消息时间戳允许晚于 broker 时间的最大值' },
+  'message.timestamp.before.max.ms': { defaultValue: '9223372036854775807', desc: '消息时间戳允许早于 broker 时间的最大值' },
+  'message.timestamp.difference.max.ms': { defaultValue: '9223372036854775807', desc: '消息时间戳与 broker 时间最大差值' },
+  'message.timestamp.type': { defaultValue: 'CreateTime', desc: '时间戳类型：CreateTime / LogAppendTime' },
+  'min.cleanable.dirty.ratio': { defaultValue: '0.5', desc: '触发 log compaction 的脏数据比例阈值' },
+  'min.compaction.lag.ms': { defaultValue: '0', desc: '消息在可压缩前必须保留的最短时间' },
+  'min.insync.replicas': { defaultValue: '1', desc: 'acks=all 时写入成功所需最少 ISR 副本数' },
+  preallocate: { defaultValue: 'false', desc: '是否预分配 segment 文件' },
+  'remote.storage.enable': { defaultValue: 'false', desc: '是否启用分层远程存储' },
+  'retention.bytes': { defaultValue: '-1', desc: '分区最大保留字节（不限 = 无大小上限，配合 delete 策略）' },
+  'retention.ms': { defaultValue: '604800000', desc: '日志保留时间（默认 7 天；可填 7d / 1h / 不限）' },
+  'segment.bytes': { defaultValue: '1073741824', desc: '单个 log segment 大小（字节，默认 1GB）' },
+  'segment.index.bytes': { defaultValue: '10485760', desc: 'segment 索引文件最大大小（字节）' },
+  'segment.jitter.ms': { defaultValue: '0', desc: 'segment 滚动抖动，避免同时滚动' },
+  'segment.ms': { defaultValue: '604800000', desc: '强制滚动新 segment 的时间（毫秒）' },
+  'unclean.leader.election.enable': { defaultValue: 'false', desc: '是否允许非 ISR 副本竞选 leader（有丢数据风险）' },
+}
+/** 结构参数（非 DescribeConfigs 项，创建时写入 topic，编辑时单独处理） */
+const kafkaStructuralConfigNames = ['partitions', 'replication.factor'] as const
+const kafkaStructuralConfigSet = new Set<string>(kafkaStructuralConfigNames)
+/** 常用 topic 参数（固定展示） */
+const kafkaCommonConfigNames = [
+  'partitions',
+  'replication.factor',
+  'cleanup.policy',
+  'retention.ms',
+  'retention.bytes',
+  'max.message.bytes',
+  'min.insync.replicas',
+]
+const kafkaCommonConfigSet = new Set(kafkaCommonConfigNames)
+/** 新建 topic 时可选添加的参数候选（无 DescribeConfigs 可用） */
+const kafkaTopicConfigCatalog = Object.keys(kafkaConfigMeta).filter((n) => !kafkaStructuralConfigSet.has(n))
+
+/** Kafka 特殊值：-1=不限，-2=沿用上级 retention */
+const KAFKA_UNLIMITED_LABEL = '不限'
+const KAFKA_FOLLOW_LABEL = '沿用'
+
+function isKafkaUnlimitedToken(input: string): boolean {
+  const s = String(input ?? '').trim().toLowerCase()
+  return s === '-1' || s === '不限' || s === '无限' || s === 'unlimited' || s === 'inf' || s === 'infinity'
+}
+
+function isKafkaFollowToken(input: string): boolean {
+  const s = String(input ?? '').trim().toLowerCase()
+  return s === '-2' || s === '沿用' || s === 'follow' || s === 'inherit'
+}
+
+const kafkaCommonConfigPresets: Record<string, string[]> = {
+  partitions: ['1', '3', '6', '12', '24'],
+  'replication.factor': ['1', '2', '3'],
+  'cleanup.policy': ['delete', 'compact', 'delete,compact'],
+  'retention.ms': ['1h', '12h', '1d', '3d', '7d', '14d', '30d', '90d', KAFKA_UNLIMITED_LABEL],
+  'retention.bytes': [KAFKA_UNLIMITED_LABEL, '1gb', '10gb', '50gb', '100gb', '500gb', '1tb'],
+  'max.message.bytes': ['1mb', '10mb', '50mb', '100mb'],
+  'min.insync.replicas': ['1', '2', '3'],
+}
+
+function kafkaCommonValuePlaceholder(name: string): string {
+  if (name === 'partitions' || name === 'replication.factor' || name === 'min.insync.replicas') {
+    return '正整数'
+  }
+  return '可选择或输入，如 7d / 10gb / 不限'
+}
+
+function kafkaConfigDesc(name: string): string {
+  return kafkaConfigMeta[name]?.desc || ''
+}
+
+function kafkaConfigDefault(name: string): string {
+  return kafkaConfigMeta[name]?.defaultValue ?? ''
+}
+
+function kafkaConfigDefaultDisplay(name: string): string {
+  return formatKafkaConfigDisplay(name, kafkaConfigDefault(name))
+}
+
+/** 毫秒 -> 易读时长；-1→不限，-2→沿用 */
+function formatDurationMs(raw: string): string {
+  const s = String(raw ?? '').trim()
+  if (!s) return ''
+  if (s === '-1') return KAFKA_UNLIMITED_LABEL
+  if (s === '-2') return KAFKA_FOLLOW_LABEL
+  if (!/^-?\d+$/.test(s)) return s
+  const n = Number(s)
+  if (!Number.isFinite(n)) return s
+  if (n < 0) return String(n)
+  // 最大单位到 d，不转成 w / M
+  const units: Array<[string, number]> = [
+    ['d', 24 * 60 * 60 * 1000],
+    ['h', 60 * 60 * 1000],
+    ['m', 60 * 1000],
+    ['s', 1000],
+  ]
+  for (const [u, size] of units) {
+    if (n % size === 0 && n / size >= 1) return `${n / size}${u}`
+  }
+  return s
+}
+
+/** 字节 -> 易读大小；Kafka 默认 1048588 视为 1mb；-1→不限，-2→沿用 */
+function formatBytes(raw: string): string {
+  const s = String(raw ?? '').trim()
+  if (!s) return ''
+  if (s === '-1') return KAFKA_UNLIMITED_LABEL
+  if (s === '-2') return KAFKA_FOLLOW_LABEL
+  if (!/^-?\d+$/.test(s)) return s
+  const n = Number(s)
+  if (!Number.isFinite(n)) return s
+  if (n < 0) return String(n)
+  if (n === 1048588 || n === 1048576) return '1mb'
+  const units: Array<[string, number]> = [
+    ['tb', 1024 ** 4],
+    ['gb', 1024 ** 3],
+    ['mb', 1024 ** 2],
+    ['kb', 1024],
+  ]
+  for (const [u, size] of units) {
+    if (n % size === 0 && n / size >= 1) return `${n / size}${u}`
+  }
+  return s
+}
+
+function formatKafkaConfigDisplay(name: string, raw: string): string {
+  const v = String(raw ?? '').trim()
+  if (!v) return ''
+  if (name === 'retention.ms' || name.endsWith('.ms')) return formatDurationMs(v)
+  if (name === 'retention.bytes' || name === 'max.message.bytes' || name.endsWith('.bytes')) {
+    return formatBytes(v)
+  }
+  return v
+}
+
+/** 解析易读时长为毫秒字符串；支持 7d/1h/30m/10s/1w/不限/-1/沿用/-2 */
+function parseDurationMs(input: string): string | null {
+  const raw = String(input ?? '').trim()
+  if (!raw) return null
+  if (isKafkaUnlimitedToken(raw)) return '-1'
+  if (isKafkaFollowToken(raw)) return '-2'
+  const s = raw.toLowerCase()
+  if (/^-?\d+$/.test(s)) return s
+  const m = s.match(/^(\d+(?:\.\d+)?)(ms|s|m|h|d|w)$/)
+  if (!m) return null
+  const n = Number(m[1])
+  if (!Number.isFinite(n) || n < 0) return null
+  const mult: Record<string, number> = {
+    ms: 1,
+    s: 1000,
+    m: 60 * 1000,
+    h: 60 * 60 * 1000,
+    d: 24 * 60 * 60 * 1000,
+    w: 7 * 24 * 60 * 60 * 1000,
+  }
+  return String(Math.round(n * mult[m[2]]))
+}
+
+/** 解析易读大小为字节字符串；支持 10gb/1mb/500kb/不限/-1/沿用/-2 */
+function parseBytes(input: string): string | null {
+  const raw = String(input ?? '').trim()
+  if (!raw) return null
+  if (isKafkaUnlimitedToken(raw)) return '-1'
+  if (isKafkaFollowToken(raw)) return '-2'
+  const s = raw.toLowerCase()
+  if (/^-?\d+$/.test(s)) return s
+  const m = s.match(/^(\d+(?:\.\d+)?)(b|kb|mb|gb|tb)$/)
+  if (!m) return null
+  const n = Number(m[1])
+  if (!Number.isFinite(n) || n < 0) return null
+  const mult: Record<string, number> = {
+    b: 1,
+    kb: 1024,
+    mb: 1024 ** 2,
+    gb: 1024 ** 3,
+    tb: 1024 ** 4,
+  }
+  return String(Math.round(n * mult[m[2]]))
+}
+
+/** 将界面值规范成 Kafka 原始配置值 */
+function normalizeKafkaConfigValue(name: string, display: string): string | null {
+  const v = String(display ?? '').trim()
+  if (!v) return null
+  if (name === 'cleanup.policy') {
+    const p = v.toLowerCase().replace(/\s+/g, '')
+    if (p === 'delete' || p === 'compact' || p === 'delete,compact' || p === 'compact,delete') {
+      return p === 'compact,delete' ? 'delete,compact' : p
+    }
+    return null
+  }
+  if (name === 'partitions' || name === 'replication.factor' || name === 'min.insync.replicas') {
+    if (!/^\d+$/.test(v)) return null
+    const n = Number(v)
+    if (n < 1) return null
+    if (name === 'partitions' && n > 1024) return null
+    if (name === 'replication.factor' && n > 16) return null
+    return String(n)
+  }
+  if (name === 'retention.ms' || name.endsWith('.ms')) return parseDurationMs(v)
+  if (name === 'retention.bytes' || name === 'max.message.bytes' || name.endsWith('.bytes')) {
+    return parseBytes(v)
+  }
+  return v
+}
+
+function topicReplicationFactorFromPartitions(parts: any[]): string {
+  for (const p of parts || []) {
+    const n = Array.isArray(p?.replicas) ? p.replicas.length : 0
+    if (n > 0) return String(n)
+  }
+  return ''
+}
+
+function buildKafkaStructuralRows(opts: {
+  partitions: string
+  replication: string
+  partitionsReadOnly?: boolean
+  replicationReadOnly?: boolean
+}): KafkaConfigRow[] {
+  return [
+    {
+      name: 'partitions',
+      value: opts.partitions,
+      originValue: opts.partitions,
+      rawOrigin: opts.partitions,
+      read_only: !!opts.partitionsReadOnly,
+      sensitive: false,
+      source_name: 'topic',
+      desc: kafkaConfigDesc('partitions'),
+    },
+    {
+      name: 'replication.factor',
+      value: opts.replication,
+      originValue: opts.replication,
+      rawOrigin: opts.replication,
+      read_only: opts.replicationReadOnly !== false,
+      sensitive: false,
+      source_name: 'topic',
+      desc: kafkaConfigDesc('replication.factor'),
+    },
+  ]
+}
+
+function kafkaCommonPresets(name: string): string[] {
+  return kafkaCommonConfigPresets[name] || []
+}
+const kafkaTopicTab = ref<'configs' | 'groups' | 'data'>('groups')
+const kafkaTopicInfo = ref<Record<string, any>>({})
+const kafkaPartitionRows = ref<any[]>([])
+const kafkaDataForm = ref({ partition: 0, startOffset: 'earliest' })
+const kafkaDataRows = ref<Array<{
+  partition: number
+  offset: number
+  key: string
+  value: string
+  time: string
+}>>([])
+const kafkaDataLoading = ref(false)
+const kafkaDataHasMore = ref(false)
+const kafkaDataNextOffset = ref<number | null>(null)
+const kafkaDataPageSize = 100
+const kafkaDataCellVisible = ref(false)
+const kafkaDataCellTitle = ref('')
+const kafkaDataCellContent = ref('')
+
+function formatKafkaDataCellText(raw: string): string {
+  const s = String(raw ?? '')
+  const t = s.trim()
+  if (!t) return s
+  if (!(t.startsWith('{') || t.startsWith('['))) return s
+  try {
+    return JSON.stringify(JSON.parse(t), null, 2)
+  } catch {
+    return s
+  }
+}
+
+function openKafkaDataCell(kind: 'Key' | 'Value', raw: string) {
+  kafkaDataCellTitle.value = kind
+  kafkaDataCellContent.value = formatKafkaDataCellText(raw)
+  kafkaDataCellVisible.value = true
+}
+
+const kafkaDataPartitionOptions = computed(() => {
+  const fromRows = kafkaPartitionRows.value
+    .map((r) => Number(r.partition))
+    .filter((n) => Number.isFinite(n) && n >= 0)
+  if (fromRows.length) return [...new Set(fromRows)].sort((a, b) => a - b)
+  const n = Number(kafkaTopicInfo.value.partitions || 0)
+  if (n > 0) return Array.from({ length: n }, (_, i) => i)
+  return [0]
+})
+/** 服务端返回的全部配置（含未展示项，供下拉选择） */
+const kafkaAllConfigRows = ref<KafkaConfigRow[]>([])
+const kafkaCommonConfigRows = ref<KafkaConfigRow[]>([])
+const kafkaExtraConfigToAdd = ref('')
+type KafkaGroupOffsetRow = {
+  topic: string
+  partition: number
+  committed_offset: number | null
+  committed_display: string
+  first_offset?: number
+  last_offset?: number
+  lag?: number | null
+}
+type KafkaGroupListRow = {
+  name: string
+  state: string
+  member_count: number
+  total_lag: number | null
+  offsets: KafkaGroupOffsetRow[]
+}
+const topicGroupRows = ref<KafkaGroupListRow[]>([])
+const currentGroup = ref('')
+const newGroupId = ref('')
+const creatingGroup = ref(false)
+const createGroupForm = ref({ topic: '', offset: 'earliest' })
+const setOffsetDialogVisible = ref(false)
+const setOffsetGroupId = ref('')
+const setOffsetRows = ref<Array<{
+  topic: string
+  partition: number
+  committed_offset: number | null
+  committed_display: string
+  first_offset: number | null
+  last_offset: number | null
+  newOffset: string
+  moveDelta: string
+}>>([])
+
 const rwSinkConnectorHelp: Record<string, string> = {
   blackhole: '丢弃所有输出，仅用于测试流计算链路，无额外连接参数。',
   kafka: '写入 Kafka topic，需要 properties.bootstrap.server 和 topic。',
@@ -2302,11 +3043,45 @@ type SQLAction =
   | 'create-sink'
   | 'drop-sink'
   | 'mongo-index'
+  | 'es-create-index'
+  | 'es-put-mapping'
+  | 'es-delete-index'
+  | 'kafka-alter-config'
+  | 'kafka-create-partitions'
+  | 'kafka-create-topic'
+  | 'kafka-delete-topic'
+  | 'kafka-delete-group'
+  | 'kafka-set-offsets'
+  | 'kafka-create-group'
 const sqlAction = ref<SQLAction>('alter-table')
 const queryEditorHeight = ref(360)
 const hasSQLSelection = ref(false)
 let queryEditorView: EditorView | null = null
 let runQueryHotkey: (() => void) | null = null
+
+const isEsConfirmAction = computed(() => sqlAction.value.startsWith('es-'))
+const isKafkaConfirmAction = computed(() => sqlAction.value.startsWith('kafka-'))
+const confirmDialogTitle = computed(() => {
+  if (
+    sqlAction.value.startsWith('drop') ||
+    sqlAction.value === 'es-delete-index' ||
+    sqlAction.value === 'kafka-delete-group' ||
+    sqlAction.value === 'kafka-delete-topic'
+  ) {
+    return '确认删除'
+  }
+  if (isEsConfirmAction.value || isKafkaConfirmAction.value || sqlAction.value === 'mongo-index') {
+    return '确认执行'
+  }
+  return '确认执行 SQL'
+})
+const confirmDialogHint = computed(() => {
+  if (isEsConfirmAction.value || isKafkaConfirmAction.value) {
+    return '可直接编辑下方 JSON（mutate payload），确认后执行'
+  }
+  if (sqlAction.value === 'mongo-index') return '可直接编辑下方语句，确认后按语句顺序执行'
+  return '可直接编辑下方 SQL，确认后按语句顺序执行'
+})
 
 function sqlDialectExt() {
   const d = caps.value.sqlDialect
@@ -2315,15 +3090,30 @@ function sqlDialectExt() {
 }
 
 function queryLangExt() {
-  if (caps.value.queryLang === 'mongo-js') return javascript()
+  if (
+    caps.value.queryLang === 'mongo-js' ||
+    caps.value.queryLang === 'es-dsl' ||
+    caps.value.queryLang === 'redis' ||
+    caps.value.queryLang === 'kafka'
+  ) {
+    return javascript()
+  }
   return sqlDialectExt()
 }
 
 const sqlExtensions = computed(() => [sqlDialectExt(), oneDark, EditorView.lineWrapping])
+const confirmEditorExtensions = computed(() => {
+  if (isEsConfirmAction.value || isKafkaConfirmAction.value || sqlAction.value === 'mongo-index') {
+    return [javascript(), oneDark, EditorView.lineWrapping]
+  }
+  return sqlExtensions.value
+})
 
 const queryEditorExtensions = computed(() => [
   queryLangExt(),
-  autocompletion(),
+  caps.value.queryLang === 'redis'
+    ? autocompletion({ override: [redisCompletionSource] })
+    : autocompletion(),
   oneDark,
   EditorView.lineWrapping,
   EditorView.updateListener.of((update) => {
@@ -2360,11 +3150,6 @@ const columnNameOptions = computed(() =>
 const currentQuery = computed(
   () => savedQueries.value.find((q) => q.id === currentQueryId.value) || null,
 )
-const filteredQueries = computed(() => {
-  const kw = queryKeyword.value.trim().toLowerCase()
-  if (!kw) return savedQueries.value
-  return savedQueries.value.filter((q) => q.name.toLowerCase().includes(kw))
-})
 let columnSortable: Sortable | null = null
 const indexSortables = new Map<string, Sortable>()
 const mysqlTypeOptions = [
@@ -2470,6 +3255,24 @@ const filteredSinks = computed(() => {
   return allSinkNames.value.filter((t) => t.toLowerCase().includes(kw))
 })
 
+const kafkaExtraConfigOptions = computed(() => {
+  const shown = new Set(kafkaCommonConfigRows.value.map((r) => r.name))
+  return kafkaAllConfigRows.value
+    .map((r) => r.name)
+    .filter((n) => !shown.has(n) && !kafkaCommonConfigSet.has(n) && !kafkaStructuralConfigSet.has(n))
+    .sort((a, b) => a.localeCompare(b))
+})
+
+const kafkaCreateExtraConfigOptions = computed(() => {
+  const shown = new Set(kafkaCommonConfigRows.value.map((r) => r.name))
+  const names = kafkaAllConfigRows.value.length
+    ? kafkaAllConfigRows.value.map((r) => r.name)
+    : kafkaTopicConfigCatalog
+  return names
+    .filter((n) => !shown.has(n) && !kafkaCommonConfigSet.has(n) && !kafkaStructuralConfigSet.has(n))
+    .sort((a, b) => a.localeCompare(b))
+})
+
 const rwSinkUpstreamOptions = computed(() => [
   ...allMViewNames.value.map((n) => ({ label: `mview · ${n}`, value: n })),
   ...allTableNames.value.map((n) => ({ label: `table · ${n}`, value: n })),
@@ -2537,12 +3340,32 @@ const mviewInfoRows = computed(() => {
 })
 
 function defaultQueryText(objectName = ''): string {
+  if (caps.value.queryLang === 'redis') {
+    return 'PING'
+  }
+  if (caps.value.queryLang === 'kafka') {
+    const topic = objectName || currentTable.value || 'demo'
+    return JSON.stringify(
+      {
+        op: 'consume',
+        topic,
+        partition: 0,
+        limit: 20,
+      },
+      null,
+      2,
+    )
+  }
   if (caps.value.queryLang === 'mongo-js') {
     const col = objectName || currentTable.value || 'demo'
     const safe = /^[A-Za-z_][\w]*$/.test(col)
       ? `db.${col}`
       : `db.getCollection(${JSON.stringify(col)})`
     return `${safe}.find({}).limit(100)`
+  }
+  if (caps.value.queryLang === 'es-dsl') {
+    const idx = objectName || currentTable.value || 'demo'
+    return `GET /${idx}/_search\n${JSON.stringify({ query: { match_all: {} }, size: 100 }, null, 2)}`
   }
   if (caps.value.quoteStyle === 'pg') {
     const t = objectName || 'demo'
@@ -2562,6 +3385,7 @@ function selectTable(t: string) {
   currentTable.value = t
   currentMView.value = ''
   currentSink.value = ''
+  currentGroup.value = ''
   currentQueryId.value = null
   newTableName.value = ''
   if (caps.value.objectKind === 'collection') {
@@ -2572,6 +3396,29 @@ function selectTable(t: string) {
     error.value = ''
     mongoTab.value = 'indexes'
     loadMongoIndexes()
+    return
+  }
+  if (caps.value.objectKind === 'index') {
+    schemaRows.value = []
+    originSchema.value = []
+    indexRows.value = []
+    originIndexes.value = []
+    error.value = ''
+    void loadEsMapping()
+    return
+  }
+  if (caps.value.objectKind === 'topic') {
+    schemaRows.value = []
+    originSchema.value = []
+    indexRows.value = []
+    originIndexes.value = []
+    error.value = ''
+    kafkaTopicTab.value = 'groups'
+    currentGroup.value = ''
+    creatingGroup.value = false
+    topicGroupRows.value = []
+    resetKafkaDataState()
+    void loadKafkaTopic()
     return
   }
   loadTable()
@@ -2593,6 +3440,1060 @@ interface MongoIndexRow {
 const mongoTab = ref('indexes')
 const mongoIndexRows = ref<MongoIndexRow[]>([])
 const mongoOriginIndexes = ref<MongoIndexRow[]>([])
+// ---- Elasticsearch mapping ----
+function addEsField() {
+  colSeq += 1
+  schemaRows.value.push({
+    key: `new-${colSeq}`,
+    originName: '',
+    name: '',
+    type: 'keyword',
+    nullable: true,
+    defaultValue: '',
+    extra: '',
+    comment: '',
+    isNew: true,
+  })
+}
+
+function buildEsProperties(rows: ColumnDef[]): Record<string, { type: string }> {
+  const props: Record<string, { type: string }> = {}
+  for (const row of rows) {
+    const name = row.name.trim()
+    const type = row.type.trim()
+    if (!name || !type) continue
+    props[name] = { type }
+  }
+  return props
+}
+
+function parseEsMappingProperties(meta: any, indexName: string): ColumnDef[] {
+  const root = meta?.[indexName] || meta?.[Object.keys(meta || {})[0]] || meta
+  const properties =
+    root?.mappings?.properties ||
+    root?.properties ||
+    {}
+  const rows: ColumnDef[] = []
+  let i = 0
+  for (const [fname, def] of Object.entries(properties as Record<string, any>)) {
+    i += 1
+    const typ =
+      def && typeof def === 'object'
+        ? String(def.type || (def.properties ? 'object' : 'keyword'))
+        : 'keyword'
+    rows.push({
+      key: `es-${i}-${fname}`,
+      originName: fname,
+      name: fname,
+      type: typ,
+      nullable: true,
+      defaultValue: '',
+      extra: '',
+      comment: '',
+      isNew: false,
+    })
+  }
+  return rows
+}
+
+async function loadEsMapping() {
+  const idx = currentTable.value
+  if (!idx) return
+  running.value = true
+  error.value = ''
+  try {
+    const data = await ws.request('browse', {
+      engine: name.value,
+      path: { index: idx },
+    })
+    if (currentTable.value !== idx) return
+    const node = (data?.nodes || []).find((n: any) => n.kind === 'mapping') || (data?.nodes || [])[0]
+    const rows = parseEsMappingProperties(node?.meta || {}, idx)
+    schemaRows.value = rows
+    originSchema.value = rows.map((r) => ({ ...r }))
+  } catch (e: any) {
+    schemaRows.value = []
+    originSchema.value = []
+    error.value = e.message
+  } finally {
+    running.value = false
+  }
+}
+
+/** 与 TiDB 一致：先生成 mutate JSON，在确认框中可编辑后执行 */
+function saveEsMapping() {
+  error.value = ''
+  if (panel.value === 'create') {
+    const iname = newTableName.value.trim()
+    if (!iname) {
+      ElMessage.warning('请填写 index 名')
+      return
+    }
+    if (!/^[a-z0-9][a-z0-9_\-]*$/.test(iname)) {
+      ElMessage.warning('index 名不合法（小写字母/数字开头，可含 _ -）')
+      return
+    }
+    if (allTableNames.value.some((t) => t.toLowerCase() === iname.toLowerCase())) {
+      ElMessage.warning(`index 已存在：${iname}`)
+      return
+    }
+    const props = buildEsProperties(schemaRows.value)
+    if (!Object.keys(props).length) {
+      ElMessage.warning('请至少添加一个 mapping 字段')
+      return
+    }
+    for (const row of schemaRows.value) {
+      if (!row.name.trim() || !row.type.trim()) {
+        ElMessage.warning('字段名和类型不能为空')
+        return
+      }
+    }
+    confirmSQL.value = JSON.stringify(
+      {
+        op: 'create_index',
+        index: iname,
+        document: { mappings: { properties: props } },
+      },
+      null,
+      2,
+    )
+    sqlAction.value = 'es-create-index'
+    sqlDialogVisible.value = true
+    return
+  }
+
+  // put_mapping：仅提交新增字段
+  const added = schemaRows.value.filter((r) => r.isNew)
+  if (!added.length) {
+    ElMessage.info('没有新增字段')
+    return
+  }
+  for (const row of added) {
+    if (!row.name.trim() || !row.type.trim()) {
+      ElMessage.warning('新增字段的名称和类型不能为空')
+      return
+    }
+  }
+  const names = new Set(originSchema.value.map((r) => r.name.trim()))
+  for (const row of added) {
+    const n = row.name.trim()
+    if (names.has(n)) {
+      ElMessage.warning(`字段已存在：${n}`)
+      return
+    }
+  }
+  const props = buildEsProperties(added)
+  confirmSQL.value = JSON.stringify(
+    {
+      op: 'put_mapping',
+      index: currentTable.value,
+      document: { properties: props },
+    },
+    null,
+    2,
+  )
+  sqlAction.value = 'es-put-mapping'
+  sqlDialogVisible.value = true
+}
+
+function deleteEsIndex() {
+  const idx = currentTable.value
+  if (!idx) return
+  confirmSQL.value = JSON.stringify({ op: 'delete_index', index: idx }, null, 2)
+  sqlAction.value = 'es-delete-index'
+  sqlDialogVisible.value = true
+}
+
+async function executeEsMutateSQL() {
+  let payload: Record<string, unknown>
+  try {
+    payload = JSON.parse(confirmSQL.value.trim())
+  } catch {
+    ElMessage.warning('不是合法 JSON')
+    return
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    ElMessage.warning('须为 JSON 对象')
+    return
+  }
+  if (!payload.op || !payload.index) {
+    ElMessage.warning('须包含 op 与 index')
+    return
+  }
+  const action = sqlAction.value
+  const createdIndex =
+    action === 'es-create-index' ? String(payload.index || newTableName.value.trim()) : ''
+  const label = JSON.stringify(payload)
+  running.value = true
+  error.value = ''
+  execBegin([label])
+  try {
+    await execRunSteps((_i, signal) =>
+      ws.request('mutate', { engine: name.value, payload }, { signal }),
+    )
+    execEnd()
+    sqlDialogVisible.value = false
+    if (action === 'es-create-index') {
+      ElMessage.success(`已创建 index：${createdIndex}`)
+      await loadSQLTree()
+      tablesExpanded.value = true
+      if (createdIndex) selectTable(createdIndex)
+    } else if (action === 'es-delete-index') {
+      ElMessage.success(`已删除 index：${payload.index}`)
+      panel.value = ''
+      currentTable.value = ''
+      schemaRows.value = []
+      originSchema.value = []
+      await loadSQLTree()
+      tablesExpanded.value = true
+    } else {
+      ElMessage.success(`mapping 已更新（耗时 ${fmtDuration(execElapsedMs.value)}）`)
+      await loadEsMapping()
+    }
+  } catch (e: any) {
+    if (sqlDialogVisible.value) {
+      execError.value = e?.message || String(e)
+    } else {
+      error.value = e.message
+      ElMessage.error(e.message)
+    }
+  } finally {
+    execEnd()
+    running.value = false
+  }
+}
+
+async function loadKafkaTopic() {
+  const topic = currentTable.value
+  if (!topic) return
+  running.value = true
+  error.value = ''
+  try {
+    const data = await ws.request('browse', {
+      engine: name.value,
+      path: { topic },
+    })
+    if (currentTable.value !== topic) return
+    const nodes: any[] = data?.nodes || []
+    const info = nodes.find((n) => n.kind === 'topic_info')
+    kafkaTopicInfo.value = { ...(info?.meta || {}) }
+    kafkaPartitionRows.value = nodes
+      .filter((n) => n.kind === 'partition')
+      .map((n) => ({ ...(n.meta || {}) }))
+      .sort((a, b) => Number(a.partition) - Number(b.partition))
+    const allConfigs: KafkaConfigRow[] = nodes
+      .filter((n) => n.kind === 'topic_config')
+      .map((n) => {
+        const m = n.meta || {}
+        const value = m.sensitive ? '' : String(m.value ?? '')
+        return {
+          name: String(m.name || n.name || ''),
+          value,
+          originValue: value,
+          read_only: !!m.read_only,
+          sensitive: !!m.sensitive,
+          source_name: String(m.source_name || m.source || ''),
+        }
+      })
+    applyKafkaConfigs(allConfigs)
+    kafkaExtraConfigToAdd.value = ''
+    const parts = kafkaDataPartitionOptions.value
+    if (!parts.includes(kafkaDataForm.value.partition)) {
+      kafkaDataForm.value.partition = parts[0] ?? 0
+    }
+    void loadTopicGroups()
+    if (kafkaTopicTab.value === 'data' && !kafkaDataRows.value.length) {
+      void loadKafkaData(true)
+    }
+  } catch (e: any) {
+    kafkaTopicInfo.value = {}
+    kafkaPartitionRows.value = []
+    kafkaAllConfigRows.value = []
+    kafkaCommonConfigRows.value = []
+    topicGroupRows.value = []
+    resetKafkaDataState()
+    error.value = e.message
+  } finally {
+    running.value = false
+  }
+}
+
+function resetKafkaDataState() {
+  kafkaDataForm.value = { partition: 0, startOffset: 'earliest' }
+  kafkaDataRows.value = []
+  kafkaDataHasMore.value = false
+  kafkaDataNextOffset.value = null
+  kafkaDataLoading.value = false
+}
+
+function resolveKafkaDataQueryOffset(reset: boolean): number {
+  if (!reset && kafkaDataNextOffset.value != null) {
+    return kafkaDataNextOffset.value
+  }
+  const raw = String(kafkaDataForm.value.startOffset ?? '').trim().toLowerCase()
+  if (!raw || raw === 'earliest' || raw === 'first') return 0
+  if (raw === 'latest' || raw === 'last') return -1
+  if (!/^\d+$/.test(raw)) {
+    throw new Error('起始 offset 须为 earliest / latest 或非负整数')
+  }
+  const n = Number(raw)
+  // 后端：0=earliest；绝对 0 与 earliest 等价；>0 为绝对 offset
+  return n
+}
+
+async function loadKafkaData(reset: boolean) {
+  const topic = currentTable.value
+  if (!topic) return
+  let offset: number
+  try {
+    offset = resolveKafkaDataQueryOffset(reset)
+  } catch (e: any) {
+    ElMessage.warning(e?.message || String(e))
+    return
+  }
+  kafkaDataLoading.value = true
+  error.value = ''
+  try {
+    const data = await ws.request('query', {
+      engine: name.value,
+      payload: {
+        topic,
+        partition: Number(kafkaDataForm.value.partition) || 0,
+        offset,
+        limit: kafkaDataPageSize,
+      },
+    })
+    const cols: string[] = data?.columns || []
+    const rowsRaw: any[][] = data?.rows || []
+    const idx = (name: string) => cols.indexOf(name)
+    const iPart = idx('partition')
+    const iOff = idx('offset')
+    const iKey = idx('key')
+    const iVal = idx('value')
+    const iTime = idx('time')
+    const mapped = rowsRaw.map((r) => ({
+      partition: Number(iPart >= 0 ? r[iPart] : 0),
+      offset: Number(iOff >= 0 ? r[iOff] : 0),
+      key: String(iKey >= 0 ? r[iKey] ?? '' : ''),
+      value: String(iVal >= 0 ? r[iVal] ?? '' : ''),
+      time: String(iTime >= 0 ? r[iTime] ?? '' : ''),
+    }))
+    // 保证本页按 offset 升序
+    mapped.sort((a, b) => a.offset - b.offset || a.partition - b.partition)
+    kafkaDataRows.value = mapped
+    kafkaDataHasMore.value = !!data?.has_more && mapped.length >= kafkaDataPageSize
+    if (mapped.length) {
+      kafkaDataNextOffset.value = mapped[mapped.length - 1].offset + 1
+    } else {
+      kafkaDataNextOffset.value = null
+      kafkaDataHasMore.value = false
+    }
+  } catch (e: any) {
+    if (reset) kafkaDataRows.value = []
+    kafkaDataHasMore.value = false
+    error.value = e.message
+    ElMessage.error(e.message)
+  } finally {
+    kafkaDataLoading.value = false
+  }
+}
+
+watch(kafkaTopicTab, (tab) => {
+  if (tab === 'data' && caps.value.objectKind === 'topic' && currentTable.value) {
+    if (!kafkaDataRows.value.length && !kafkaDataLoading.value) {
+      void loadKafkaData(true)
+    }
+  }
+})
+
+function applyKafkaConfigs(allConfigs: KafkaConfigRow[]) {
+  kafkaAllConfigRows.value = allConfigs
+  const byName = new Map(allConfigs.map((c) => [c.name, c]))
+  const partitionCount =
+    kafkaTopicInfo.value.partitions ??
+    (kafkaPartitionRows.value.length > 0 ? kafkaPartitionRows.value.length : undefined)
+  const partitions = String(partitionCount ?? kafkaConfigDefault('partitions'))
+  const replication =
+    topicReplicationFactorFromPartitions(kafkaPartitionRows.value) ||
+    kafkaConfigDefault('replication.factor')
+  const structural = buildKafkaStructuralRows({
+    partitions,
+    replication,
+    partitionsReadOnly: false,
+    replicationReadOnly: true,
+  })
+  const structuralByName = new Map(structural.map((r) => [r.name, r]))
+  const fixedRows = kafkaCommonConfigNames.map((name) => {
+    if (kafkaStructuralConfigSet.has(name)) {
+      return structuralByName.get(name)!
+    }
+    const c = byName.get(name)
+    if (c) {
+      const raw = c.value
+      const display = formatKafkaConfigDisplay(name, raw)
+      return {
+        ...c,
+        value: display,
+        originValue: display,
+        rawOrigin: raw,
+        desc: kafkaConfigDesc(name),
+      }
+    }
+    const raw = kafkaConfigDefault(name)
+    const display = formatKafkaConfigDisplay(name, raw)
+    return {
+      name,
+      value: display,
+      originValue: display,
+      rawOrigin: raw,
+      read_only: false,
+      sensitive: false,
+      source_name: '',
+      desc: kafkaConfigDesc(name),
+    }
+  })
+  // topic 级覆盖与其它已添加参数并入同一张常用参数表
+  const extraRows = allConfigs
+    .filter(
+      (c) =>
+        !kafkaCommonConfigSet.has(c.name) &&
+        !kafkaStructuralConfigSet.has(c.name) &&
+        c.source_name === 'topic',
+    )
+    .map((c) => {
+      const raw = String(c.value ?? '')
+      const display = formatKafkaConfigDisplay(c.name, raw)
+      return {
+        ...c,
+        value: display,
+        originValue: display,
+        rawOrigin: raw,
+        desc: kafkaConfigDesc(c.name),
+        added: false,
+      }
+    })
+  kafkaCommonConfigRows.value = [...fixedRows, ...extraRows]
+}
+
+function addKafkaExtraConfig() {
+  const name = kafkaExtraConfigToAdd.value.trim()
+  if (!name) return
+  if (kafkaCommonConfigRows.value.some((r) => r.name === name)) {
+    ElMessage.warning(`参数已存在：${name}`)
+    return
+  }
+  const base = kafkaAllConfigRows.value.find((r) => r.name === name)
+  const def = kafkaConfigDefault(name)
+  if (base) {
+    const raw = String(base.rawOrigin ?? base.value ?? def)
+    const display = formatKafkaConfigDisplay(name, raw)
+    kafkaCommonConfigRows.value.push({
+      ...base,
+      value: display,
+      originValue: display,
+      rawOrigin: raw,
+      desc: kafkaConfigDesc(name) || base.desc,
+      added: true,
+    })
+  } else {
+    const display = formatKafkaConfigDisplay(name, def)
+    kafkaCommonConfigRows.value.push({
+      name,
+      value: display || def,
+      originValue: display || def,
+      rawOrigin: def,
+      read_only: false,
+      sensitive: false,
+      source_name: '',
+      desc: kafkaConfigDesc(name),
+      added: true,
+    })
+  }
+  kafkaExtraConfigToAdd.value = ''
+}
+
+function removeKafkaExtraConfig(row: KafkaConfigRow) {
+  if (!row?.added) return
+  const idx = kafkaCommonConfigRows.value.indexOf(row)
+  if (idx >= 0) kafkaCommonConfigRows.value.splice(idx, 1)
+}
+
+function initCreateTopicConfigs() {
+  kafkaAllConfigRows.value = []
+  const structural = buildKafkaStructuralRows({
+    partitions: kafkaConfigDefault('partitions'),
+    replication: kafkaConfigDefault('replication.factor'),
+    partitionsReadOnly: false,
+    replicationReadOnly: false,
+  })
+  const structuralByName = new Map(structural.map((r) => [r.name, r]))
+  kafkaCommonConfigRows.value = kafkaCommonConfigNames.map((name) => {
+    if (kafkaStructuralConfigSet.has(name)) {
+      return { ...structuralByName.get(name)! }
+    }
+    const raw = kafkaConfigDefault(name)
+    const display = kafkaConfigDefaultDisplay(name)
+    return {
+      name,
+      value: display,
+      originValue: display,
+      rawOrigin: raw,
+      read_only: false,
+      sensitive: false,
+      source_name: '',
+      desc: kafkaConfigDesc(name),
+    }
+  })
+  kafkaExtraConfigToAdd.value = ''
+}
+
+function collectKafkaCreateTopicParams(): {
+  partitions: number
+  replicationFactor: number
+  configs: Array<{ name: string; value: string }>
+} | null {
+  const rows = kafkaCommonConfigRows.value
+  let partitions = 0
+  let replicationFactor = 0
+  const out: Array<{ name: string; value: string }> = []
+  for (const r of rows) {
+    const name = r.name.trim()
+    const display = r.value.trim()
+    if (!name) continue
+    if (kafkaStructuralConfigSet.has(name)) {
+      if (!display) {
+        ElMessage.warning(`${name} 不能为空`)
+        return null
+      }
+      const raw = normalizeKafkaConfigValue(name, display)
+      if (raw == null) {
+        ElMessage.warning(`${name} 格式无效：${display}`)
+        return null
+      }
+      if (name === 'partitions') partitions = Number(raw)
+      if (name === 'replication.factor') replicationFactor = Number(raw)
+      continue
+    }
+    if (!display) {
+      if (kafkaCommonConfigSet.has(name)) {
+        ElMessage.warning(`${name} 不能为空`)
+        return null
+      }
+      continue
+    }
+    if (kafkaCommonConfigSet.has(name) || name.endsWith('.ms') || name.endsWith('.bytes')) {
+      const raw = normalizeKafkaConfigValue(name, display)
+      if (raw == null) {
+        ElMessage.warning(`${name} 格式无效：${display}（可用 7d / 10gb / 不限 等）`)
+        return null
+      }
+      out.push({ name, value: raw })
+      continue
+    }
+    out.push({ name, value: display })
+  }
+  if (partitions < 1) {
+    ElMessage.warning('partitions 至少为 1')
+    return null
+  }
+  if (replicationFactor < 1) {
+    ElMessage.warning('replication.factor 至少为 1')
+    return null
+  }
+  return { partitions, replicationFactor, configs: out }
+}
+
+function collectKafkaConfigChanges(): Array<{ name: string; value: string; op: string }> | null {
+  const rows = kafkaCommonConfigRows.value
+  const changes: Array<{ name: string; value: string; op: string }> = []
+  for (const r of rows) {
+    if (r.read_only || r.sensitive) continue
+    const name = r.name.trim()
+    if (kafkaStructuralConfigSet.has(name)) continue
+    const display = r.value.trim()
+    const useReadable =
+      kafkaCommonConfigSet.has(name) || name.endsWith('.ms') || name.endsWith('.bytes')
+    if (useReadable) {
+      if (!display) {
+        // 清空常用参数 = 删除覆盖，恢复 broker 默认
+        if ((r.rawOrigin ?? '') !== '') {
+          changes.push({ name, value: '', op: 'delete' })
+        }
+        continue
+      }
+      const raw = normalizeKafkaConfigValue(name, display)
+      if (raw == null) {
+        ElMessage.warning(`${name} 格式无效：${display}（可用 7d / 10gb / 不限 等）`)
+        return null
+      }
+      const originRaw = r.rawOrigin ?? ''
+      // 1048588 与 1mb(1048576) 等同展示时视为未改
+      if (raw === originRaw) continue
+      if (formatKafkaConfigDisplay(name, raw) === formatKafkaConfigDisplay(name, originRaw)) continue
+      changes.push({ name, value: raw, op: 'set' })
+      continue
+    }
+    if (display === r.originValue) continue
+    if (!display && r.originValue) {
+      changes.push({ name, value: '', op: 'delete' })
+    } else if (display) {
+      changes.push({ name, value: display, op: 'set' })
+    }
+  }
+  return changes
+}
+
+function collectKafkaPartitionChange(): { count: number } | null | undefined {
+  const row = kafkaCommonConfigRows.value.find((r) => r.name === 'partitions')
+  if (!row || row.read_only) return undefined
+  const display = row.value.trim()
+  if (!display) {
+    ElMessage.warning('partitions 不能为空')
+    return null
+  }
+  const raw = normalizeKafkaConfigValue('partitions', display)
+  if (raw == null) {
+    ElMessage.warning(`partitions 格式无效：${display}`)
+    return null
+  }
+  const next = Number(raw)
+  const origin = Number(row.rawOrigin || row.originValue || 0)
+  if (next === origin) return undefined
+  if (next < origin) {
+    ElMessage.warning(`partitions 只能增加（当前 ${origin}）`)
+    return null
+  }
+  return { count: next }
+}
+
+function saveKafkaTopicConfigs() {
+  if (panel.value === 'create') {
+    const topic = newTableName.value.trim()
+    if (!topic) {
+      ElMessage.warning('请填写 topic 名')
+      return
+    }
+    if (topic.startsWith('__')) {
+      ElMessage.warning('topic 名不能以 __ 开头')
+      return
+    }
+    if (allTableNames.value.includes(topic)) {
+      ElMessage.warning(`topic 已存在：${topic}`)
+      return
+    }
+    for (const r of kafkaCommonConfigRows.value) {
+      if (!r.added) continue
+      if (!r.name.trim() || !r.value.trim()) {
+        ElMessage.warning('添加的参数名称和值都不能为空')
+        return
+      }
+    }
+    const params = collectKafkaCreateTopicParams()
+    if (!params) return
+    confirmSQL.value = JSON.stringify(
+      {
+        op: 'create_topic',
+        topic,
+        document: {
+          partitions: params.partitions,
+          replication_factor: params.replicationFactor,
+          configs: params.configs,
+        },
+      },
+      null,
+      2,
+    )
+    sqlAction.value = 'kafka-create-topic'
+    sqlDialogVisible.value = true
+    return
+  }
+
+  const topic = currentTable.value
+  if (!topic) return
+  const rfRow = kafkaCommonConfigRows.value.find((r) => r.name === 'replication.factor')
+  if (rfRow && !rfRow.read_only && rfRow.value.trim() !== String(rfRow.originValue ?? '').trim()) {
+    ElMessage.warning('replication.factor 创建后不可直接修改')
+    return
+  }
+  const partitionChange = collectKafkaPartitionChange()
+  if (partitionChange === null) return
+  const configs = collectKafkaConfigChanges()
+  if (!configs) return
+  const ops: Array<Record<string, unknown>> = []
+  if (partitionChange) {
+    ops.push({ op: 'create_partitions', topic, document: { count: partitionChange.count } })
+  }
+  if (configs.length) {
+    ops.push({ op: 'alter_topic_config', topic, document: { configs } })
+  }
+  if (!ops.length) {
+    ElMessage.info('没有配置变更')
+    return
+  }
+  confirmSQL.value = JSON.stringify(ops.length === 1 ? ops[0] : ops, null, 2)
+  sqlAction.value = partitionChange && !configs.length ? 'kafka-create-partitions' : 'kafka-alter-config'
+  sqlDialogVisible.value = true
+}
+
+function mapKafkaGroupOffsets(raw: any): KafkaGroupOffsetRow[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map((o: any) => ({
+    topic: String(o.topic || ''),
+    partition: Number(o.partition),
+    committed_offset: o.committed_offset == null ? null : Number(o.committed_offset),
+    committed_display: String(o.committed_display ?? (o.committed_offset == null ? '未提交' : o.committed_offset)),
+    first_offset: o.first_offset == null ? undefined : Number(o.first_offset),
+    last_offset: o.last_offset == null ? undefined : Number(o.last_offset),
+    lag: o.lag == null ? null : Number(o.lag),
+  }))
+}
+
+async function loadTopicGroups() {
+  const topic = currentTable.value
+  if (!topic) return
+  try {
+    const data = await ws.request('browse', {
+      engine: name.value,
+      path: { kind: 'consumer_group', topic },
+    })
+    topicGroupRows.value = (data?.nodes || [])
+      .filter((n: any) => n.kind === 'consumer_group')
+      .map((n: any) => ({
+        name: String(n.name),
+        state: String(n.meta?.state || ''),
+        member_count: Number(n.meta?.member_count ?? 0),
+        total_lag: n.meta?.total_lag == null ? null : Number(n.meta.total_lag),
+        offsets: mapKafkaGroupOffsets(n.meta?.offsets),
+      }))
+  } catch (e: any) {
+    topicGroupRows.value = []
+    if (!error.value) error.value = e.message
+  }
+}
+
+function startCreateGroup() {
+  creatingGroup.value = true
+  currentGroup.value = ''
+  newGroupId.value = ''
+  createGroupForm.value = { topic: currentTable.value || '', offset: 'earliest' }
+  kafkaTopicTab.value = 'groups'
+  error.value = ''
+}
+
+function cancelCreateGroup() {
+  creatingGroup.value = false
+  newGroupId.value = ''
+}
+
+function saveCreateGroup() {
+  const gid = newGroupId.value.trim()
+  const topic = (createGroupForm.value.topic || currentTable.value).trim()
+  if (!gid) {
+    ElMessage.warning('请填写 group id')
+    return
+  }
+  if (!topic) {
+    ElMessage.warning('请先选择 topic')
+    return
+  }
+  if (topicGroupRows.value.some((g) => g.name === gid)) {
+    ElMessage.warning(`消费组已存在：${gid}`)
+    return
+  }
+  confirmSQL.value = JSON.stringify(
+    {
+      op: 'create_consumer_group',
+      group_id: gid,
+      document: { topic, offset: createGroupForm.value.offset },
+    },
+    null,
+    2,
+  )
+  sqlAction.value = 'kafka-create-group'
+  sqlDialogVisible.value = true
+}
+
+function deleteGroupById(gid: string) {
+  if (!gid) return
+  confirmSQL.value = JSON.stringify({ op: 'delete_consumer_group', group_id: gid }, null, 2)
+  sqlAction.value = 'kafka-delete-group'
+  sqlDialogVisible.value = true
+}
+
+function prepareOffsetDialog(row: KafkaGroupListRow | string | undefined) {
+  const gid = typeof row === 'string' ? row : row?.name || currentGroup.value
+  if (!gid) return null
+  const fromList = typeof row === 'object' && row ? row.offsets : null
+  const offsets = fromList?.length
+    ? fromList
+    : topicGroupRows.value.find((g) => g.name === gid)?.offsets || []
+  if (!offsets.length) {
+    ElMessage.warning('该消费组暂无位点信息')
+    return null
+  }
+  return { gid, offsets }
+}
+
+type SetOffsetRow = {
+  topic: string
+  partition: number
+  committed_offset: number | null
+  committed_display: string
+  first_offset: number | null
+  last_offset: number | null
+  newOffset: string
+  moveDelta: string
+}
+
+function openSetOffsets(row?: KafkaGroupListRow | string) {
+  const prepared = prepareOffsetDialog(row)
+  if (!prepared) return
+  currentGroup.value = prepared.gid
+  setOffsetGroupId.value = prepared.gid
+  setOffsetRows.value = prepared.offsets.map((r) => {
+    const committed = r.committed_offset == null ? null : Number(r.committed_offset)
+    return {
+      topic: String(r.topic || currentTable.value),
+      partition: Number(r.partition),
+      committed_offset: committed,
+      committed_display: String(r.committed_display ?? '-'),
+      first_offset: r.first_offset == null || Number(r.first_offset) < 0 ? null : Number(r.first_offset),
+      last_offset: r.last_offset == null || Number(r.last_offset) < 0 ? null : Number(r.last_offset),
+      newOffset: committed == null ? 'earliest' : String(committed),
+      moveDelta: committed == null ? '' : '0',
+    }
+  })
+  setOffsetDialogVisible.value = true
+}
+
+function parseOffsetMoveDelta(raw: string): number | null {
+  const s = String(raw ?? '').trim()
+  if (!s) return null
+  if (!/^[+-]?\d+$/.test(s)) return null
+  const n = Number(s)
+  if (!Number.isFinite(n)) return null
+  return n
+}
+
+function formatMoveDelta(n: number): string {
+  if (n > 0) return `+${n}`
+  return String(n)
+}
+
+function absoluteOffsetOf(row: SetOffsetRow, raw: string): number | null {
+  const s = String(raw ?? '').trim().toLowerCase()
+  if (!s) return null
+  if (s === 'earliest' || s === 'first') return row.first_offset
+  if (s === 'latest' || s === 'last') return row.last_offset
+  if (!/^\d+$/.test(s)) return null
+  return Number(s)
+}
+
+function syncMoveFromNewOffset(row: SetOffsetRow) {
+  if (row.committed_offset == null || !Number.isFinite(row.committed_offset)) {
+    row.moveDelta = ''
+    return
+  }
+  const abs = absoluteOffsetOf(row, row.newOffset)
+  if (abs == null) {
+    row.moveDelta = ''
+    return
+  }
+  row.moveDelta = formatMoveDelta(abs - row.committed_offset)
+}
+
+function onSetOffsetNewChange(row: SetOffsetRow) {
+  const raw = String(row.newOffset ?? '').trim()
+  if (!raw) {
+    row.moveDelta = ''
+    return
+  }
+  const lower = raw.toLowerCase()
+  // 输入过程中仅在可解析时联动；中间态不打断、不弹窗
+  if (lower === 'earliest' || lower === 'latest' || lower === 'first' || lower === 'last' || /^\d+$/.test(raw)) {
+    syncMoveFromNewOffset(row)
+  }
+}
+
+function onSetOffsetMoveChange(row: SetOffsetRow) {
+  if (row.committed_offset == null || !Number.isFinite(row.committed_offset)) return
+  const raw = String(row.moveDelta ?? '').trim()
+  if (!raw || raw === '+' || raw === '-') return
+  const delta = parseOffsetMoveDelta(raw)
+  if (delta == null) return
+  const next = row.committed_offset + delta
+  if (next < 0) return
+  row.newOffset = String(next)
+}
+
+function applySetOffsetShortcut(row: SetOffsetRow, kind: 'earliest' | 'latest') {
+  row.newOffset = kind
+  syncMoveFromNewOffset(row)
+}
+
+function resolveSetOffsetValue(row: SetOffsetRow): string | null {
+  const raw = String(row.newOffset ?? '').trim()
+  if (!raw) return null
+  const lower = raw.toLowerCase()
+  if (lower === 'earliest' || lower === 'latest' || lower === 'first' || lower === 'last') return lower
+  if (!/^\d+$/.test(raw)) return null
+  return raw
+}
+
+function confirmSetOffsets() {
+  const gid = setOffsetGroupId.value || currentGroup.value
+  if (!gid) return
+  const offsets: Array<{ topic: string; partition: number; offset: string }> = []
+  for (const r of setOffsetRows.value) {
+    const offset = resolveSetOffsetValue(r)
+    if (offset == null) {
+      if (!String(r.newOffset ?? '').trim()) continue
+      ElMessage.warning(`分区 ${r.partition} 的 offset 无效：${r.newOffset}`)
+      return
+    }
+    offsets.push({ topic: r.topic, partition: r.partition, offset })
+  }
+  if (!offsets.length) {
+    ElMessage.warning('没有可提交的 offset')
+    return
+  }
+  setOffsetDialogVisible.value = false
+  confirmSQL.value = JSON.stringify(
+    { op: 'set_offsets', group_id: gid, document: { offsets } },
+    null,
+    2,
+  )
+  sqlAction.value = 'kafka-set-offsets'
+  sqlDialogVisible.value = true
+}
+
+async function executeKafkaMutateSQL() {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(confirmSQL.value.trim())
+  } catch {
+    ElMessage.warning('不是合法 JSON')
+    return
+  }
+  const payloads: Array<Record<string, unknown>> = Array.isArray(parsed)
+    ? parsed.filter((p): p is Record<string, unknown> => !!p && typeof p === 'object' && !Array.isArray(p))
+    : parsed && typeof parsed === 'object'
+      ? [parsed as Record<string, unknown>]
+      : []
+  if (!payloads.length) {
+    ElMessage.warning('须为 JSON 对象或对象数组')
+    return
+  }
+  for (const p of payloads) {
+    if (!p.op) {
+      ElMessage.warning('每项须包含 op')
+      return
+    }
+  }
+  const action = sqlAction.value
+  const first = payloads[0]
+  const createdGroup =
+    action === 'kafka-create-group' ? String(first.group_id || newGroupId.value.trim()) : ''
+  const createdTopic =
+    action === 'kafka-create-topic' ? String(first.topic || newTableName.value.trim()) : ''
+  const labels = payloads.map((p) => JSON.stringify(p))
+  running.value = true
+  error.value = ''
+  execBegin(labels)
+  try {
+    await execRunSteps((i, signal) =>
+      ws.request('mutate', { engine: name.value, payload: payloads[i] }, { signal }),
+    )
+    execEnd()
+    sqlDialogVisible.value = false
+    if (action === 'kafka-alter-config' || action === 'kafka-create-partitions') {
+      ElMessage.success(`topic 配置已更新（耗时 ${fmtDuration(execElapsedMs.value)}）`)
+      await loadKafkaTopic()
+    } else if (action === 'kafka-create-topic') {
+      ElMessage.success(`已创建 topic：${createdTopic}`)
+      await loadSQLTree()
+      tablesExpanded.value = true
+      if (createdTopic) selectTable(createdTopic)
+    } else if (action === 'kafka-delete-topic') {
+      ElMessage.success(`已删除 topic：${first.topic}`)
+      panel.value = ''
+      currentTable.value = ''
+      kafkaTopicInfo.value = {}
+      kafkaPartitionRows.value = []
+      kafkaAllConfigRows.value = []
+      kafkaCommonConfigRows.value = []
+      topicGroupRows.value = []
+      await loadSQLTree()
+      tablesExpanded.value = true
+    } else if (action === 'kafka-delete-group') {
+      ElMessage.success(`已删除消费组：${first.group_id}`)
+      if (currentGroup.value === String(first.group_id || '')) {
+        currentGroup.value = ''
+      }
+      await loadTopicGroups()
+      kafkaTopicTab.value = 'groups'
+    } else if (action === 'kafka-create-group') {
+      ElMessage.success(`已创建消费组：${createdGroup}`)
+      creatingGroup.value = false
+      await loadTopicGroups()
+      kafkaTopicTab.value = 'groups'
+    } else if (action === 'kafka-set-offsets') {
+      ElMessage.success(`offsets 已提交（耗时 ${fmtDuration(execElapsedMs.value)}）`)
+      await loadTopicGroups()
+    } else {
+      ElMessage.success(`已执行（耗时 ${fmtDuration(execElapsedMs.value)}）`)
+    }
+  } catch (e: any) {
+    if (sqlDialogVisible.value) {
+      execError.value = e?.message || String(e)
+    } else {
+      error.value = e.message
+      ElMessage.error(e.message)
+    }
+  } finally {
+    execEnd()
+    running.value = false
+  }
+}
+
+function parseKafkaQuery(text: string): { action: 'query' | 'mutate'; payload: Record<string, unknown> } {
+  const raw = text.trim()
+  if (!raw) throw new Error('Kafka 查询为空')
+  let obj: any
+  try {
+    obj = JSON.parse(raw)
+  } catch {
+    throw new Error('须为合法 JSON 对象')
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new Error('须为 JSON 对象')
+  }
+  const op = String(obj.op || 'consume').toLowerCase()
+  const topic = String(obj.topic || '').trim()
+  if (!topic) throw new Error('topic 必填')
+  if (op === 'consume' || op === 'query' || op === 'read') {
+    const payload: Record<string, unknown> = {
+      topic,
+      limit: Number(obj.limit) > 0 ? Number(obj.limit) : 20,
+    }
+    if (obj.partition != null && obj.partition !== '') payload.partition = Number(obj.partition)
+    if (obj.offset != null && obj.offset !== '') payload.offset = Number(obj.offset)
+    return { action: 'query', payload }
+  }
+  if (op === 'produce' || op === 'write') {
+    return {
+      action: 'mutate',
+      payload: {
+        op: 'produce',
+        topic,
+        key: obj.key != null ? String(obj.key) : '',
+        body: obj.body != null ? String(obj.body) : (obj.value != null ? String(obj.value) : ''),
+      },
+    }
+  }
+  throw new Error(`不支持的 Kafka op：${op}（可用 consume / produce）`)
+}
+
 let mongoIndexSeq = 0
 
 function cloneMongoRow(r: MongoIndexRow): MongoIndexRow {
@@ -2789,6 +4690,7 @@ function selectMView(mv: string) {
   currentMView.value = mv
   currentTable.value = ''
   currentSink.value = ''
+  currentGroup.value = ''
   currentQueryId.value = null
   newTableName.value = ''
   mviewTab.value = 'ddl'
@@ -2800,67 +4702,11 @@ function selectSink(sk: string) {
   currentSink.value = sk
   currentTable.value = ''
   currentMView.value = ''
+  currentGroup.value = ''
   currentQueryId.value = null
   newTableName.value = ''
   sinkTab.value = 'ddl'
   loadSink()
-}
-
-async function startQueryForObject() {
-  const obj = currentTable.value
-  queriesExpanded.value = true
-  let qname = ''
-  try {
-    const { value } = await ElMessageBox.prompt('请输入 query 名称', '新增 query', {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-      inputValue: obj ? `q_${obj}` : '',
-      inputPlaceholder: '随便填，如 查用户 / demo',
-      inputValidator: (v: string) => {
-        if (/^\s*$/.test(String(v ?? ''))) return '名称不能为空或全是空格'
-        const name = String(v).trim()
-        if (name.length > 128) return '名称最多 128 个字符'
-        return true
-      },
-    })
-    qname = String(value || '').trim()
-  } catch {
-    return
-  }
-  if (!qname) {
-    ElMessage.warning('名称不能为空或全是空格')
-    return
-  }
-  try {
-    const q = await ws.request('saved_query_create', {
-      engine: name.value,
-      payload: {
-        engine: name.value,
-        name: qname,
-        sql: defaultQueryText(obj),
-      },
-    })
-    await loadSavedQueries()
-    selectQuery(q)
-    ElMessage.success('已创建 query')
-  } catch (e: any) {
-    ElMessage.error(e.message)
-  }
-}
-
-function selectQuery(q: SavedQueryItem) {
-  panel.value = 'query'
-  currentTable.value = ''
-  currentMView.value = ''
-  currentSink.value = ''
-  newTableName.value = ''
-  currentQueryId.value = q.id
-  sql.value = q.sql ?? ''
-  result.value = null
-  stmtResults.value = []
-  stmtTotal.value = 0
-  queryElapsedMs.value = null
-  error.value = ''
 }
 
 async function loadSavedQueries() {
@@ -2873,47 +4719,6 @@ async function loadSavedQueries() {
   } catch (e: any) {
     savedQueries.value = []
     error.value = e.message
-  }
-}
-
-async function startCreateQuery() {
-  queriesExpanded.value = true
-  let qname = ''
-  try {
-    const { value } = await ElMessageBox.prompt('请输入 query 名称', '新增 query', {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-      inputValue: '',
-      inputPlaceholder: '随便填，如 查用户 / demo',
-      inputValidator: (v: string) => {
-        if (/^\s*$/.test(String(v ?? ''))) return '名称不能为空或全是空格'
-        const name = String(v).trim()
-        if (name.length > 128) return '名称最多 128 个字符'
-        return true
-      },
-    })
-    qname = String(value || '').trim()
-  } catch {
-    return
-  }
-  if (!qname) {
-    ElMessage.warning('名称不能为空或全是空格')
-    return
-  }
-  try {
-    const q = await ws.request('saved_query_create', {
-      engine: name.value,
-      payload: {
-        engine: name.value,
-        name: qname,
-        sql: '',
-      },
-    })
-    await loadSavedQueries()
-    selectQuery(q)
-    ElMessage.success('已创建 query')
-  } catch (e: any) {
-    ElMessage.error(e.message)
   }
 }
 
@@ -2969,9 +4774,216 @@ function stripSQLComments(text: string): string {
     .replace(/#[^\n]*/g, ' ')
 }
 
+/** 去掉 // 单行注释；字符串内的 // 保留 */
+function stripEsComments(src: string): string {
+  let out = ''
+  let quote: '"' | "'" | null = null
+  let escape = false
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]
+    if (quote) {
+      out += ch
+      if (escape) {
+        escape = false
+        continue
+      }
+      if (ch === '\\') {
+        escape = true
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      continue
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      while (i < src.length && src[i] !== '\n') i++
+      if (i < src.length) out += '\n'
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+/** 解析 Kibana Dev Tools 风格：METHOD /path + 可选 JSON body */
+function parseEsDevTools(text: string): {
+  method: string
+  index: string
+  endpoint: string
+  body: Record<string, unknown>
+  hasBody: boolean
+} {
+  const trimmed = stripEsComments(text).trim()
+  if (!trimmed) throw new Error('查询为空')
+  const m = trimmed.match(/^(GET|POST|PUT|DELETE)\s+(\S+)\s*([\s\S]*)$/i)
+  if (!m) {
+    throw new Error('格式须为：METHOD /path\\n{ ... }')
+  }
+  const method = m[1].toUpperCase()
+  let path = m[2].trim()
+  if (path.startsWith('/')) path = path.slice(1)
+  // 去掉 querystring，仅用于路由判断
+  const pathOnly = path.split('?')[0]
+  const parts = pathOnly.split('/').filter(Boolean)
+  if (!parts.length) {
+    throw new Error('路径不能为空')
+  }
+  const index = parts[0]
+  const endpoint = parts.slice(1).join('/')
+  const bodyText = (m[3] || '').trim()
+  let body: Record<string, unknown> = {}
+  if (bodyText) {
+    try {
+      const parsed = JSON.parse(bodyText)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('body 须为 JSON 对象')
+      }
+      body = parsed
+    } catch (e: any) {
+      if (e?.message === 'body 须为 JSON 对象') throw e
+      throw new Error('body 不是合法 JSON')
+    }
+  }
+  return { method, index, endpoint, body, hasBody: !!bodyText }
+}
+
+function esRequestFromDevTools(text: string): {
+  action: 'query' | 'mutate'
+  payload: Record<string, unknown>
+} {
+  const { method, index, endpoint, body, hasBody } = parseEsDevTools(text)
+  const segs = endpoint ? endpoint.split('/') : []
+
+  // GET|POST /index/_search
+  if (
+    (method === 'GET' || method === 'POST') &&
+    (endpoint === '_search' || endpoint.startsWith('_search'))
+  ) {
+    const dsl =
+      body.dsl && typeof body.dsl === 'object'
+        ? (body.dsl as Record<string, unknown>)
+        : body
+    return {
+      action: 'query',
+      payload: {
+        index,
+        dsl,
+        limit: typeof dsl.size === 'number' ? dsl.size : 100,
+        offset: typeof dsl.from === 'number' ? dsl.from : 0,
+      },
+    }
+  }
+
+  // PUT /index  → create_index
+  if (method === 'PUT' && !endpoint) {
+    return {
+      action: 'mutate',
+      payload: {
+        op: 'create_index',
+        index,
+        document: hasBody ? body : {},
+      },
+    }
+  }
+
+  // DELETE /index → delete_index
+  if (method === 'DELETE' && !endpoint) {
+    return {
+      action: 'mutate',
+      payload: { op: 'delete_index', index },
+    }
+  }
+
+  // PUT /index/_mapping → put_mapping
+  if (method === 'PUT' && (endpoint === '_mapping' || endpoint === '_mappings')) {
+    if (!hasBody) throw new Error('put_mapping 需要 JSON body')
+    return {
+      action: 'mutate',
+      payload: { op: 'put_mapping', index, document: body },
+    }
+  }
+
+  // PUT|POST /index/_doc[/{id}] 或 /index/_create/{id} → index/insert
+  if (
+    (method === 'PUT' || method === 'POST') &&
+    (segs[0] === '_doc' || segs[0] === '_create')
+  ) {
+    if (!hasBody) throw new Error('写入文档需要 JSON body')
+    const docId = segs[1] || ''
+    const payload: Record<string, unknown> = {
+      op: 'index',
+      index,
+      document: body,
+    }
+    if (docId) payload.doc_id = docId
+    return { action: 'mutate', payload }
+  }
+
+  // POST /index/_update/{id}
+  if (method === 'POST' && segs[0] === '_update' && segs[1]) {
+    if (!hasBody) throw new Error('update 需要 JSON body')
+    return {
+      action: 'mutate',
+      payload: {
+        op: 'update',
+        index,
+        doc_id: segs[1],
+        document: body,
+      },
+    }
+  }
+
+  // DELETE /index/_doc/{id}
+  if (method === 'DELETE' && segs[0] === '_doc' && segs[1]) {
+    return {
+      action: 'mutate',
+      payload: { op: 'delete', index, doc_id: segs[1] },
+    }
+  }
+
+  throw new Error(
+    `暂不支持：${method} /${index}${endpoint ? '/' + endpoint : ''}；支持 _search / _doc / _update / _mapping / 建删 index`,
+  )
+}
+
+function validateEsDsl(text: string): string | null {
+  try {
+    esRequestFromDevTools(text)
+    return null
+  } catch (e: any) {
+    return e?.message || String(e)
+  }
+}
+
+function splitRedisCommands(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'))
+}
+
 function validateRunnableSQL(text: string): string | null {
   if (caps.value.queryLang === 'mongo-js') {
     return validateMongoShell(text)
+  }
+  if (caps.value.queryLang === 'es-dsl') {
+    return validateEsDsl(text)
+  }
+  if (caps.value.queryLang === 'redis') {
+    if (!splitRedisCommands(text).length) return 'Redis 命令为空'
+    return null
+  }
+  if (caps.value.queryLang === 'kafka') {
+    try {
+      parseKafkaQuery(text)
+      return null
+    } catch (e: any) {
+      return e?.message || String(e)
+    }
   }
   const stmts = splitSQL(stripSQLComments(text))
   if (!stmts.length) return 'SQL 为空'
@@ -3260,6 +5272,194 @@ async function runSavedQuery() {
     return
   }
 
+  if (caps.value.queryLang === 'es-dsl') {
+    let req: { action: 'query' | 'mutate'; payload: Record<string, unknown> }
+    try {
+      req = esRequestFromDevTools(text)
+    } catch (e: any) {
+      ElMessage.warning(e?.message || String(e))
+      return
+    }
+    if (req.action === 'mutate') {
+      try {
+        await ElMessageBox.confirm(
+          `确认执行变更？\n${text.trim().split('\n')[0]}`,
+          '提示',
+          { type: 'warning' },
+        )
+      } catch {
+        return
+      }
+    }
+    running.value = true
+    error.value = ''
+    result.value = null
+    stmtResults.value = []
+    stmtTotal.value = 1
+    queryElapsedMs.value = null
+    queryAbort = new AbortController()
+    queryCanceling.value = false
+    const started = performance.now()
+    const t0 = performance.now()
+    try {
+      const data = await ws.request(
+        req.action,
+        { engine: name.value, payload: req.payload },
+        { signal: queryAbort.signal },
+      )
+      stmtResults.value.push({
+        index: 1,
+        sql: text.trim(),
+        ok: true,
+        ms: Math.round(performance.now() - t0),
+        data,
+      })
+      result.value = data
+      queryElapsedMs.value = Math.round(performance.now() - started)
+      if (currentQuery.value) await saveCurrentQueryQuiet()
+    } catch (e: any) {
+      const msg = e?.message || String(e)
+      stmtResults.value.push({
+        index: 1,
+        sql: text.trim(),
+        ok: false,
+        ms: Math.round(performance.now() - t0),
+        error: msg,
+      })
+      error.value = msg
+      queryElapsedMs.value = Math.round(performance.now() - started)
+      ElMessage.error(msg)
+    } finally {
+      running.value = false
+      queryCanceling.value = false
+    }
+    return
+  }
+
+  if (caps.value.queryLang === 'kafka') {
+    let req: { action: 'query' | 'mutate'; payload: Record<string, unknown> }
+    try {
+      req = parseKafkaQuery(text)
+    } catch (e: any) {
+      ElMessage.warning(e?.message || String(e))
+      return
+    }
+    if (req.action === 'mutate') {
+      try {
+        await ElMessageBox.confirm(
+          `确认生产消息到 topic ${req.payload.topic}？`,
+          '提示',
+          { type: 'warning' },
+        )
+      } catch {
+        return
+      }
+    }
+    running.value = true
+    error.value = ''
+    result.value = null
+    stmtResults.value = []
+    stmtTotal.value = 1
+    queryElapsedMs.value = null
+    queryAbort = new AbortController()
+    queryCanceling.value = false
+    const started = performance.now()
+    const t0 = performance.now()
+    try {
+      const data = await ws.request(
+        req.action,
+        { engine: name.value, payload: req.payload },
+        { signal: queryAbort.signal },
+      )
+      stmtResults.value.push({
+        index: 1,
+        sql: text.trim(),
+        ok: true,
+        ms: Math.round(performance.now() - t0),
+        data,
+      })
+      result.value = data
+      queryElapsedMs.value = Math.round(performance.now() - started)
+      if (currentQuery.value) await saveCurrentQueryQuiet()
+    } catch (e: any) {
+      const msg = e?.message || String(e)
+      stmtResults.value.push({
+        index: 1,
+        sql: text.trim(),
+        ok: false,
+        ms: Math.round(performance.now() - t0),
+        error: msg,
+      })
+      error.value = msg
+      queryElapsedMs.value = Math.round(performance.now() - started)
+      ElMessage.error(msg)
+    } finally {
+      running.value = false
+      queryCanceling.value = false
+    }
+    return
+  }
+
+  if (caps.value.queryLang === 'redis') {
+    const cmds = splitRedisCommands(text)
+    if (!cmds.length) {
+      ElMessage.warning('没有可执行的命令')
+      return
+    }
+    running.value = true
+    error.value = ''
+    result.value = null
+    stmtResults.value = []
+    stmtTotal.value = cmds.length
+    queryElapsedMs.value = null
+    queryAbort = new AbortController()
+    queryCanceling.value = false
+    const signal = queryAbort.signal
+    const started = performance.now()
+    let stopped = false
+    for (let i = 0; i < cmds.length; i++) {
+      const cmd = cmds[i]
+      const t0 = performance.now()
+      try {
+        const data = await ws.request(
+          'query',
+          { engine: name.value, payload: { command: cmd } },
+          { signal },
+        )
+        stmtResults.value.push({
+          index: i + 1,
+          sql: cmd,
+          ok: true,
+          ms: Math.round(performance.now() - t0),
+          data,
+        })
+        result.value = data
+        await nextTick()
+      } catch (e: any) {
+        const msg = e?.message || String(e)
+        stmtResults.value.push({
+          index: i + 1,
+          sql: cmd,
+          ok: false,
+          ms: Math.round(performance.now() - t0),
+          error: msg,
+        })
+        error.value = `第 ${i + 1} 条失败：${msg}`
+        ElMessage.error(error.value)
+        stopped = true
+        await nextTick()
+        break
+      }
+    }
+    queryElapsedMs.value = Math.round(performance.now() - started)
+    running.value = false
+    queryCanceling.value = false
+    if (!stopped && currentQuery.value) {
+      await saveCurrentQueryQuiet()
+    }
+    return
+  }
+
   const stmts = splitSQL(stripSQLComments(text))
   if (!stmts.length) {
     ElMessage.warning('没有可执行的语句')
@@ -3362,6 +5562,7 @@ function startCreateTable() {
   currentTable.value = ''
   currentMView.value = ''
   currentSink.value = ''
+  currentGroup.value = ''
   currentQueryId.value = null
   newTableName.value = ''
   schemaTab.value = 'columns'
@@ -3369,6 +5570,48 @@ function startCreateTable() {
   result.value = null
   colSeq = 1
   indexSeq = 0
+  if (caps.value.objectKind === 'topic') {
+    kafkaTopicInfo.value = {}
+    kafkaPartitionRows.value = []
+    topicGroupRows.value = []
+    initCreateTopicConfigs()
+    schemaRows.value = []
+    originSchema.value = []
+    indexRows.value = []
+    originIndexes.value = []
+    return
+  }
+  if (caps.value.objectKind === 'index') {
+    schemaRows.value = [
+      {
+        key: 'new-1',
+        originName: '',
+        name: 'title',
+        type: 'text',
+        nullable: true,
+        defaultValue: '',
+        extra: '',
+        comment: '',
+        isNew: true,
+      },
+      {
+        key: 'new-2',
+        originName: '',
+        name: 'created_at',
+        type: 'date',
+        nullable: true,
+        defaultValue: '',
+        extra: '',
+        comment: '',
+        isNew: true,
+      },
+    ]
+    colSeq = 2
+    originSchema.value = []
+    indexRows.value = []
+    originIndexes.value = []
+    return
+  }
   const isCH = engine.value?.type === 'clickhouse'
   const isRW = engine.value?.type === 'risingwave'
   schemaRows.value = [
@@ -4314,6 +6557,14 @@ function saveSchema() {
     void saveMongoIndexes()
     return
   }
+  if (caps.value.objectKind === 'index') {
+    void saveEsMapping()
+    return
+  }
+  if (caps.value.objectKind === 'topic') {
+    void saveKafkaTopicConfigs()
+    return
+  }
   error.value = ''
   if (panel.value === 'create') {
     const tname = newTableName.value.trim()
@@ -5103,6 +7354,20 @@ function saveMView() {
 
 function deleteCurrentTable() {
   if (panel.value !== 'table' || !currentTable.value) return
+  if (caps.value.objectKind === 'index') {
+    void deleteEsIndex()
+    return
+  }
+  if (caps.value.objectKind === 'topic') {
+    confirmSQL.value = JSON.stringify(
+      { op: 'delete_topic', topic: currentTable.value },
+      null,
+      2,
+    )
+    sqlAction.value = 'kafka-delete-topic'
+    sqlDialogVisible.value = true
+    return
+  }
   confirmSQL.value = `DROP TABLE ${tableRef()};`
   sqlAction.value = 'drop-table'
   sqlDialogVisible.value = true
@@ -5218,6 +7483,14 @@ async function executeConfirmSQL() {
     await executeMongoIndexSQL()
     return
   }
+  if (sqlAction.value.startsWith('es-')) {
+    await executeEsMutateSQL()
+    return
+  }
+  if (sqlAction.value.startsWith('kafka-')) {
+    await executeKafkaMutateSQL()
+    return
+  }
   const invalid = validateSQLText(confirmSQL.value)
   if (invalid) {
     ElMessage.warning(invalid)
@@ -5310,19 +7583,22 @@ async function loadSQLTree() {
   mviewKeyword.value = ''
   sinkKeyword.value = ''
   tablesExpanded.value = false
-  queriesExpanded.value = false
+  queriesExpanded.value = !caps.value.objects
   mviewsExpanded.value = false
   sinksExpanded.value = false
-  try {
-    const data = await ws.request('browse', { engine: name.value, path: {} })
-    const kind = caps.value.objectKind
-    allTableNames.value = (data?.nodes || [])
-      .filter((n: any) => n.kind === kind || n.kind === 'table' || n.kind === 'collection')
-      .filter((n: any) => n.kind === kind)
-      .map((n: any) => String(n.name))
-  } catch (e: any) {
-    error.value = e.message
-    allTableNames.value = []
+  allTableNames.value = []
+  if (caps.value.objects) {
+    try {
+      const data = await ws.request('browse', { engine: name.value, path: {} })
+      const kind = caps.value.objectKind
+      allTableNames.value = (data?.nodes || [])
+        .filter((n: any) => n.kind === kind || n.kind === 'table' || n.kind === 'collection' || n.kind === 'index')
+        .filter((n: any) => n.kind === kind)
+        .map((n: any) => String(n.name))
+    } catch (e: any) {
+      error.value = e.message
+      allTableNames.value = []
+    }
   }
   if (caps.value.mviews) {
     await loadMViewList()
@@ -5602,6 +7878,10 @@ async function loadTable() {
     await loadMongoIndexes()
     return
   }
+  if (caps.value.objectKind === 'index') {
+    await loadEsMapping()
+    return
+  }
   running.value = true
   error.value = ''
   tableCreateSQL.value = ''
@@ -5724,7 +8004,7 @@ function defaultsForType(type?: string) {
     editor.value = 'db.demo.find({}).limit(100)'
     mutateJSON.value = '{\n  "op": "insertOne",\n  "database": "kgame",\n  "collection": "demo",\n  "document": {"hello": true}\n}'
   } else if (type === 'elasticsearch') {
-    editor.value = '{\n  "index": "demo",\n  "dsl": {"query": {"match_all": {}}}\n}'
+    editor.value = 'GET /demo/_search\n{\n  "query": {\n    "match_all": {}\n  }\n}'
     mutateJSON.value = '{\n  "op": "index",\n  "index": "demo",\n  "document": {"hello": true}\n}'
   } else if (type === 'kafka') {
     editor.value = '{\n  "topic": "demo",\n  "limit": 20\n}'
@@ -5786,10 +8066,13 @@ watch(
     currentTable.value = ''
     currentMView.value = ''
     currentSink.value = ''
+    currentGroup.value = ''
     currentQueryId.value = null
     newTableName.value = ''
     newMViewName.value = ''
     newSinkName.value = ''
+    newGroupId.value = ''
+    creatingGroup.value = false
     mviewForm.value = defaultMViewForm()
     mviewAsSQL.value = ''
     dorisTableForm.value = defaultDorisTableForm()
@@ -5799,6 +8082,7 @@ watch(
     rwMViewForm.value = defaultRWMViewForm()
     rwSinkForm.value = defaultRWSinkForm()
     rwSinkAsSQL.value = ''
+    createGroupForm.value = { topic: '', offset: 'earliest' }
     tablesExpanded.value = false
     queriesExpanded.value = false
     mviewsExpanded.value = false
@@ -5813,6 +8097,13 @@ watch(
     mviewCreateSQL.value = ''
     sinkInfo.value = {}
     sinkCreateSQL.value = ''
+    kafkaTopicInfo.value = {}
+    kafkaPartitionRows.value = []
+    kafkaAllConfigRows.value = []
+    kafkaCommonConfigRows.value = []
+    kafkaExtraConfigToAdd.value = ''
+    topicGroupRows.value = []
+    resetKafkaDataState()
     savedQueries.value = []
     sql.value = defaultQueryText()
     result.value = null
@@ -6230,5 +8521,70 @@ onBeforeUnmount(() => {
 }
 .mview-custom-prop-row > :not(button) {
   width: 100%;
+}
+.kafka-extra-configs {
+  margin-top: 10px;
+}
+.kafka-group-offsets {
+  font-size: 12px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.kafka-data-cell {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.kafka-data-cell-pre {
+  margin: 0;
+  max-height: 70vh;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid #ebeef5;
+  border-radius: 6px;
+  background: #fafafa;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.kafka-config-option {
+  line-height: 1.35;
+  padding: 4px 0;
+  white-space: normal;
+}
+.kafka-config-option-name {
+  font-size: 13px;
+  color: #303133;
+}
+.kafka-config-option-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #909399;
+}
+.kafka-config-selected-desc {
+  margin-top: 6px;
+  max-width: 720px;
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.5;
+}
+</style>
+
+<style>
+.kafka-config-select-dropdown {
+  min-width: 420px !important;
+  max-width: 560px;
+}
+.kafka-config-select-dropdown .el-select-dropdown__item {
+  height: auto;
+  min-height: 34px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  line-height: 1.35;
 }
 </style>

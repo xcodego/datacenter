@@ -104,6 +104,9 @@ func (e *redisEngine) Query(ctx context.Context, req QueryRequest) (*QueryResult
 	if len(parts) == 0 {
 		return nil, fmt.Errorf("empty command")
 	}
+	if err := checkRedisCommandAllowed(parts); err != nil {
+		return nil, err
+	}
 	args := make([]any, len(parts))
 	for i, p := range parts {
 		args[i] = p
@@ -112,7 +115,45 @@ func (e *redisEngine) Query(ctx context.Context, req QueryRequest) (*QueryResult
 	if err != nil {
 		return nil, err
 	}
-	return &QueryResult{Raw: res, Message: fmt.Sprint(res)}, nil
+	return normalizeRedisResult(parts[0], res), nil
+}
+
+func normalizeRedisResult(cmd string, res any) *QueryResult {
+	switch v := res.(type) {
+	case nil:
+		return &QueryResult{Message: "(nil)"}
+	case string:
+		return &QueryResult{Columns: []string{"value"}, Rows: [][]any{{v}}, Message: v}
+	case []byte:
+		s := string(v)
+		return &QueryResult{Columns: []string{"value"}, Rows: [][]any{{s}}, Message: s}
+	case int64:
+		return &QueryResult{Columns: []string{"value"}, Rows: [][]any{{v}}, Message: fmt.Sprint(v)}
+	case bool:
+		return &QueryResult{Columns: []string{"value"}, Rows: [][]any{{v}}, Message: fmt.Sprint(v)}
+	case map[string]string:
+		rows := make([][]any, 0, len(v))
+		for k, val := range v {
+			rows = append(rows, []any{k, val})
+		}
+		return &QueryResult{Columns: []string{"field", "value"}, Rows: rows, Raw: res, Message: fmt.Sprint(res)}
+	case []any:
+		upper := strings.ToUpper(cmd)
+		if (upper == "HGETALL" || upper == "XINFO") && len(v) >= 2 && len(v)%2 == 0 {
+			rows := make([][]any, 0, len(v)/2)
+			for i := 0; i < len(v); i += 2 {
+				rows = append(rows, []any{fmt.Sprint(v[i]), fmt.Sprint(v[i+1])})
+			}
+			return &QueryResult{Columns: []string{"field", "value"}, Rows: rows, Raw: res, Message: fmt.Sprint(res)}
+		}
+		rows := make([][]any, 0, len(v))
+		for i, item := range v {
+			rows = append(rows, []any{i, fmt.Sprint(item)})
+		}
+		return &QueryResult{Columns: []string{"index", "value"}, Rows: rows, Raw: res, Message: fmt.Sprint(res)}
+	default:
+		return &QueryResult{Raw: res, Message: fmt.Sprint(res)}
+	}
 }
 
 func (e *redisEngine) Mutate(ctx context.Context, req MutateRequest) (*MutateResult, error) {
@@ -142,6 +183,9 @@ func (e *redisEngine) Mutate(ctx context.Context, req MutateRequest) (*MutateRes
 				cmd = req.SQL
 			}
 			parts := splitRedisCmd(cmd)
+			if err := checkRedisCommandAllowed(parts); err != nil {
+				return nil, err
+			}
 			args := make([]any, len(parts))
 			for i, p := range parts {
 				args[i] = p
@@ -154,6 +198,39 @@ func (e *redisEngine) Mutate(ctx context.Context, req MutateRequest) (*MutateRes
 		}
 		return nil, fmt.Errorf("unsupported op: %s", req.Op)
 	}
+}
+
+// redisDeniedCommands：KEYS 与管理类命令一律拒绝。
+var redisDeniedCommands = map[string]struct{}{
+	"KEYS": {},
+	// 数据破坏 / 持久化 / 复制
+	"FLUSHDB": {}, "FLUSHALL": {}, "SWAPDB": {},
+	"SAVE": {}, "BGSAVE": {}, "BGREWRITEAOF": {},
+	"SHUTDOWN": {}, "DEBUG": {},
+	"SLAVEOF": {}, "REPLICAOF": {}, "REPLCONF": {},
+	"FAILOVER": {}, "MIGRATE": {},
+	"SYNC": {}, "PSYNC": {},
+	// 配置 / ACL / 模块 / 脚本 / 集群管理
+	"CONFIG": {}, "ACL": {}, "MODULE": {},
+	"SCRIPT": {}, "EVAL": {}, "EVALSHA": {},
+	"FUNCTION": {}, "FCALL": {}, "FCALL_RO": {},
+	"CLUSTER": {}, "SENTINEL": {},
+	// 运维诊断
+	"MONITOR": {}, "CLIENT": {}, "COMMAND": {},
+	"SLOWLOG": {}, "LATENCY": {}, "ROLE": {},
+	"LASTSAVE": {}, "INFO": {}, "MEMORY": {},
+	"OBJECT": {}, "PFDEBUG": {}, "PFSELFTEST": {},
+}
+
+func checkRedisCommandAllowed(parts []string) error {
+	if len(parts) == 0 {
+		return fmt.Errorf("empty command")
+	}
+	cmd := strings.ToUpper(parts[0])
+	if _, denied := redisDeniedCommands[cmd]; denied {
+		return fmt.Errorf("禁止执行命令：%s（KEYS 与管理类命令不可用，请用 SCAN 等替代）", cmd)
+	}
+	return nil
 }
 
 func splitRedisCmd(s string) []string {

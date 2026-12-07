@@ -39,16 +39,24 @@ func Run(ctx context.Context) error {
 	}
 	fileServer := http.FileServer(http.FS(sub))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" && !strings.Contains(strings.TrimPrefix(r.URL.Path, "/"), ".") {
-			// SPA fallback
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		serveIndex := r.URL.Path == "/" || (path != "" && !strings.Contains(path, "."))
+		if serveIndex {
+			// SPA fallback；入口 HTML 禁止缓存，避免指向旧 hash 资源
 			data, err := fs.ReadFile(sub, "index.html")
 			if err != nil {
 				http.Error(w, "index.html missing", http.StatusInternalServerError)
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+			w.Header().Set("Pragma", "no-cache")
 			_, _ = w.Write(data)
 			return
+		}
+		// 带 hash 的静态资源可长期缓存
+		if strings.HasPrefix(path, "assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
 		fileServer.ServeHTTP(w, r)
 	})

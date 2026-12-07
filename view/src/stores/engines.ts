@@ -12,9 +12,11 @@ export type EngineItem = {
 export type EngineCaps = {
   /** TiDB 风格左侧导航工作台 */
   workbench: boolean
+  /** 左侧对象列表（tables/collections/indexes）；false 时仅 queries */
+  objects: boolean
   /** 左侧对象名 */
-  objectLabel: 'tables' | 'collections'
-  objectKind: 'table' | 'collection'
+  objectLabel: 'tables' | 'collections' | 'indexes' | 'topics'
+  objectKind: 'table' | 'collection' | 'index' | 'topic'
   /** 可查看/编辑表结构 */
   schemaEdit: boolean
   /** 可编辑索引（MySQL/TiDB） */
@@ -25,10 +27,12 @@ export type EngineCaps = {
   mviews: boolean
   /** RisingWave sink 导航 */
   sinks: boolean
+  /** Kafka consumer group 导航 */
+  consumerGroups: boolean
   /** 标识符引用风格 */
   quoteStyle: 'mysql' | 'pg' | 'none'
   /** 查询语言 */
-  queryLang: 'sql' | 'mongo-js'
+  queryLang: 'sql' | 'mongo-js' | 'es-dsl' | 'redis' | 'kafka'
   /** SELECT 必须 LIMIT */
   requireLimit: boolean
   /** UPDATE/DELETE 必须 WHERE */
@@ -50,6 +54,7 @@ export function getEngineCaps(type?: string): EngineCaps {
     case 'tidb':
       return {
         workbench: true,
+        objects: true,
         objectLabel: 'tables',
         objectKind: 'table',
         schemaEdit: true,
@@ -57,6 +62,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: true,
         mviews: false,
         sinks: false,
+        consumerGroups: false,
         quoteStyle: 'mysql',
         queryLang: 'sql',
         requireLimit: true,
@@ -66,6 +72,7 @@ export function getEngineCaps(type?: string): EngineCaps {
     case 'doris':
       return {
         workbench: true,
+        objects: true,
         objectLabel: 'tables',
         objectKind: 'table',
         schemaEdit: true,
@@ -73,6 +80,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: true,
         mviews: true,
         sinks: false,
+        consumerGroups: false,
         quoteStyle: 'mysql',
         queryLang: 'sql',
         requireLimit: true,
@@ -82,6 +90,7 @@ export function getEngineCaps(type?: string): EngineCaps {
     case 'clickhouse':
       return {
         workbench: true,
+        objects: true,
         objectLabel: 'tables',
         objectKind: 'table',
         schemaEdit: false, // 已有表结构只读；新建表走 create 向导
@@ -89,6 +98,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: true,
         mviews: true, // MATERIALIZED VIEW（TO 目标表 / 自带 ENGINE）
         sinks: false,
+        consumerGroups: false,
         quoteStyle: 'mysql',
         queryLang: 'sql',
         requireLimit: true,
@@ -98,6 +108,7 @@ export function getEngineCaps(type?: string): EngineCaps {
     case 'risingwave':
       return {
         workbench: true,
+        objects: true,
         objectLabel: 'tables',
         objectKind: 'table',
         schemaEdit: false, // 已有表结构只读；新建表走 create 向导
@@ -105,6 +116,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: true,
         mviews: true,
         sinks: true,
+        consumerGroups: false,
         quoteStyle: 'pg',
         queryLang: 'sql',
         requireLimit: true,
@@ -115,6 +127,7 @@ export function getEngineCaps(type?: string): EngineCaps {
     case 'mongo_shared':
       return {
         workbench: true,
+        objects: true,
         objectLabel: 'collections',
         objectKind: 'collection',
         schemaEdit: false,
@@ -122,15 +135,36 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: false,
         mviews: false,
         sinks: false,
+        consumerGroups: false,
         quoteStyle: 'none',
         queryLang: 'mongo-js',
         requireLimit: false,
         requireWhere: false,
         sqlDialect: 'mysql',
       }
-    default:
+    case 'elasticsearch':
       return {
-        workbench: false,
+        workbench: true,
+        objects: true,
+        objectLabel: 'indexes',
+        objectKind: 'index',
+        schemaEdit: true,
+        indexEdit: false,
+        createTable: true,
+        mviews: false,
+        sinks: false,
+        consumerGroups: false,
+        quoteStyle: 'none',
+        queryLang: 'es-dsl',
+        requireLimit: false,
+        requireWhere: false,
+        sqlDialect: 'mysql',
+      }
+    case 'redis':
+    case 'redis_cluster':
+      return {
+        workbench: true,
+        objects: false,
         objectLabel: 'tables',
         objectKind: 'table',
         schemaEdit: false,
@@ -138,6 +172,43 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: false,
         mviews: false,
         sinks: false,
+        consumerGroups: false,
+        quoteStyle: 'none',
+        queryLang: 'redis',
+        requireLimit: false,
+        requireWhere: false,
+        sqlDialect: 'mysql',
+      }
+    case 'kafka':
+      return {
+        workbench: true,
+        objects: true,
+        objectLabel: 'topics',
+        objectKind: 'topic',
+        schemaEdit: true,
+        indexEdit: false,
+        createTable: true,
+        mviews: false,
+        sinks: false,
+        consumerGroups: false,
+        quoteStyle: 'none',
+        queryLang: 'kafka',
+        requireLimit: false,
+        requireWhere: false,
+        sqlDialect: 'mysql',
+      }
+    default:
+      return {
+        workbench: false,
+        objects: false,
+        objectLabel: 'tables',
+        objectKind: 'table',
+        schemaEdit: false,
+        indexEdit: false,
+        createTable: false,
+        mviews: false,
+        sinks: false,
+        consumerGroups: false,
         quoteStyle: 'mysql',
         queryLang: 'sql',
         requireLimit: false,
@@ -174,7 +245,7 @@ export function useEngines() {
     try {
       const data = await ws.request('browse', { engine: engineName, path: {} })
       state.tables[engineName] = (data?.nodes || [])
-        .filter((n: any) => n.kind === 'table' || n.kind === 'collection')
+        .filter((n: any) => n.kind === 'table' || n.kind === 'collection' || n.kind === 'index')
         .map((n: any) => n.name as string)
     } catch {
       state.tables[engineName] = []
