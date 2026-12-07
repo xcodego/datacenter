@@ -1,0 +1,30 @@
+---
+description: 提交 git 时对 config.yaml 的 host/IP、password 去敏，提交后还原
+alwaysApply: true
+---
+
+# config.yaml 提交去敏
+
+凡涉及 `config.yaml` 的 git 提交，必须先去敏再提交，提交成功后立刻还原本地真实配置。
+
+## 流程
+
+1. **备份**：复制当前 `config.yaml` 到临时文件（如 `/tmp/datacenter-config.yaml.bak`），勿提交备份
+2. **去敏**（对注释与未注释行都处理）：
+   - `password:` → 占位，如 `your_password`
+   - `host:` 中的真实 IP/主机名 → 占位，如 `127.0.0.1`（若本就全是示例 localhost 可保留；非本地/内网真实地址必须替换）
+   - 不要改动 `name` / `type` / `port` / `database` / `user` 等非密钥结构，除非用户另有要求
+3. **提交**：只把去敏后的 `config.yaml` 与其它代码变更一起 `git add` / `commit`
+4. **还原**：用备份覆盖回工作区 `config.yaml`，确认本地又是真实密码与 host
+5. **验证**：`git status` 下 `config.yaml` 相对 HEAD 若仅差真实密钥，保持未暂存；切勿把还原后的真实文件再次 commit
+
+## 注意
+
+- 用户明确说「不要去敏 / 配置可明文提交」时才跳过
+- 去敏失败或还原失败时停止，先修好再继续后续 git 操作
+- 示例占位：
+
+```yaml
+host: 127.0.0.1
+password: your_password
+```
