@@ -86,8 +86,8 @@ func initSinkTable() error {
 		offset_spec TEXT NOT NULL,
 		key_template TEXT NOT NULL DEFAULT '',
 		enable_delete INTEGER NOT NULL DEFAULT 0,
-		batch_size INTEGER NOT NULL DEFAULT 500,
-		batch_ms INTEGER NOT NULL DEFAULT 200,
+		batch_size INTEGER NOT NULL DEFAULT 5000,
+		batch_ms INTEGER NOT NULL DEFAULT 1000,
 		topic_partitions INTEGER NOT NULL DEFAULT 0,
 		topic_replication INTEGER NOT NULL DEFAULT 0,
 		retention_ms TEXT NOT NULL DEFAULT '',
@@ -111,8 +111,8 @@ func initSinkTable() error {
 		offset_spec TEXT NOT NULL DEFAULT 'earliest',
 		key_template TEXT NOT NULL DEFAULT '',
 		enable_delete INTEGER NOT NULL DEFAULT 0,
-		batch_size INTEGER NOT NULL DEFAULT 500,
-		batch_ms INTEGER NOT NULL DEFAULT 200,
+		batch_size INTEGER NOT NULL DEFAULT 5000,
+		batch_ms INTEGER NOT NULL DEFAULT 1000,
 		topic_partitions INTEGER NOT NULL DEFAULT 0,
 		topic_replication INTEGER NOT NULL DEFAULT 0,
 		retention_ms TEXT NOT NULL DEFAULT '',
@@ -191,10 +191,10 @@ func normalizeSinkDefaults(c *SinkConfig) {
 		c.Status = SinkStatusRunning
 	}
 	if c.BatchSize <= 0 {
-		c.BatchSize = 500
+		c.BatchSize = 5000
 	}
 	if c.BatchMS <= 0 {
-		c.BatchMS = 200
+		c.BatchMS = 1000
 	}
 }
 
@@ -209,10 +209,10 @@ func normalizeDownstreamDefaults(d *SinkDownstream) {
 		d.Offset = "earliest"
 	}
 	if d.BatchSize <= 0 {
-		d.BatchSize = 500
+		d.BatchSize = 5000
 	}
 	if d.BatchMS <= 0 {
-		d.BatchMS = 200
+		d.BatchMS = 1000
 	}
 }
 

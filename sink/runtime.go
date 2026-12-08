@@ -395,11 +395,11 @@ func runProjectOnce(ctx context.Context, stopping <-chan struct{}, cfg app.SinkC
 
 	batchSize := cfg.BatchSize
 	if batchSize < 1 {
-		batchSize = 500
+		batchSize = 5000
 	}
 	batchWait := time.Duration(cfg.BatchMS) * time.Millisecond
 	if batchWait < time.Millisecond {
-		batchWait = 200 * time.Millisecond
+		batchWait = 1000 * time.Millisecond
 	}
 
 	var (
@@ -529,11 +529,11 @@ func runDownstreamOnce(ctx context.Context, stopping <-chan struct{}, sink app.S
 	// 下游与投射共用 sink 级 batch_size / batch_ms。
 	batchSize := sink.BatchSize
 	if batchSize < 1 {
-		batchSize = 500
+		batchSize = 5000
 	}
 	batchWait := time.Duration(sink.BatchMS) * time.Millisecond
 	if batchWait < time.Millisecond {
-		batchWait = 200 * time.Millisecond
+		batchWait = 1000 * time.Millisecond
 	}
 
 	var (

@@ -481,7 +481,20 @@
     >
       <el-form label-width="120px" size="small">
         <el-form-item label="下游名" required>
-          <el-input v-model="downForm.name" placeholder="mysql_main / es_search" />
+          <el-input v-model="downForm.name" />
+        </el-form-item>
+        <el-form-item label="源头 Topic">
+          <div class="src-topic-row">
+            <el-input :model-value="addDownSourceTopic" disabled class="src-topic" placeholder="sink.output.<任务名>" />
+            <div class="offset-box">
+              <span class="offset-label">选择位置</span>
+              <el-input v-model="downForm.offset" clearable class="offset-input" placeholder="数字" />
+              <el-radio-group :model-value="downOffsetPreset" size="small" @update:model-value="setDownOffsetPreset">
+                <el-radio-button value="earliest">earliest</el-radio-button>
+                <el-radio-button value="latest">latest</el-radio-button>
+              </el-radio-group>
+            </div>
+          </div>
         </el-form-item>
         <el-form-item label="目标引擎" required>
           <el-select v-model="downForm.dst_engine" filterable style="width:100%" placeholder="下游引擎" @change="onDownDstEngineChange">
@@ -552,15 +565,6 @@
           >
             <el-option v-for="t in downDstObjectOptions" :key="t" :label="t" :value="t" />
           </el-select>
-        </el-form-item>
-        <el-form-item label="初始 Offset">
-          <div class="offset-box">
-            <el-input v-model="downForm.offset" clearable class="offset-input" placeholder="数字" />
-            <el-radio-group :model-value="downOffsetPreset" size="small" @update:model-value="setDownOffsetPreset">
-              <el-radio-button value="earliest">earliest</el-radio-button>
-              <el-radio-button value="latest">latest</el-radio-button>
-            </el-radio-group>
-          </div>
         </el-form-item>
         <el-form-item v-if="downDstKeyAllowed" label="Key 模板" :required="downDstKeyRequired">
           <el-input v-model="downForm.key_template" :placeholder="downDstKeyPlaceholder" />
@@ -785,8 +789,8 @@ const form = reactive({
   sql: '',
   unique_id: '',
   offset: 'earliest',
-  batch_size: 500,
-  batch_ms: 200,
+  batch_size: 5000,
+  batch_ms: 1000,
   topic_partitions: 3,
   topic_replication: 1,
   retention_ms: '7d',
@@ -827,6 +831,18 @@ const dstEngines = computed(() => engines.state.list.filter((e) => DST_TYPES.has
 const previewOutputTopic = computed(() => {
   const n = form.name.trim().toLowerCase()
   return n ? `sink.output.${n}` : 'sink.output.<name>'
+})
+
+/** 下游消费的源头：SINK 投射 topic。 */
+const addDownSourceTopic = computed(() => {
+  if (addDownForCreate.value) {
+    const n = form.name.trim().toLowerCase()
+    return n ? `sink.output.${n}` : ''
+  }
+  const fromView = String(viewRow.value?.output_topic || '').trim()
+  if (fromView) return fromView
+  const n = addDownSink.value.trim().toLowerCase()
+  return n ? `sink.output.${n}` : ''
 })
 
 const downDstType = computed(() => {
@@ -1052,8 +1068,8 @@ function resetForm() {
     sql: '',
     unique_id: '',
     offset: 'earliest',
-    batch_size: 500,
-    batch_ms: 200,
+    batch_size: 5000,
+    batch_ms: 1000,
     topic_partitions: 3,
     topic_replication: 1,
     retention_ms: '7d',
