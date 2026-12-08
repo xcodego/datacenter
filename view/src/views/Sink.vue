@@ -44,10 +44,18 @@
       <el-table-column label="Output" min-width="160" show-overflow-tooltip>
         <template #default="{ row }">{{ row.output_topic }}</template>
       </el-table-column>
-      <el-table-column label="Downstreams" min-width="200" show-overflow-tooltip>
+      <el-table-column label="下游" min-width="220" show-overflow-tooltip>
         <template #default="{ row }">
           <span v-if="!(row.downstreams || []).length" style="color:#909399">无</span>
-          <span v-else>{{ (row.downstreams || []).map(formatDownstream).join(', ') }}</span>
+          <span v-else class="down-names">
+            <el-tag
+              v-for="d in row.downstreams"
+              :key="d.name"
+              size="small"
+              effect="plain"
+              :title="formatDownstream(d)"
+            >{{ d.name }}</el-tag>
+          </span>
         </template>
       </el-table-column>
       <el-table-column prop="unique_id" label="Unique ID" min-width="100" show-overflow-tooltip />
@@ -303,7 +311,7 @@
     <el-dialog
       v-model="createVisible"
       title="创建 SINK"
-      width="760px"
+      width="860px"
       destroy-on-close
       :close-on-click-modal="false"
       :close-on-press-escape="false"
@@ -417,10 +425,43 @@
             </div>
           </div>
         </el-form-item>
+
+        <div class="view-section-head" style="margin-top:4px">
+          <div class="view-sql-label" style="margin:0">下游（可选）</div>
+          <el-button size="small" type="primary" :disabled="!isAdmin" @click="openAddCreateDownstream">新增下游</el-button>
+        </div>
+        <el-table
+          :data="createDowns"
+          border
+          stripe
+          size="small"
+          empty-text="暂无下游"
+          style="margin-bottom:12px"
+        >
+          <el-table-column prop="name" label="Name" min-width="100" show-overflow-tooltip />
+          <el-table-column label="Destination" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">{{ formatDownstream(row) }}</template>
+          </el-table-column>
+          <el-table-column prop="offset" label="Offset" width="90" show-overflow-tooltip />
+          <el-table-column prop="key_template" label="Key" min-width="100" show-overflow-tooltip />
+          <el-table-column label="Delete" width="70">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.enable_delete ? 'danger' : 'info'">
+                {{ row.enable_delete ? 'on' : 'off' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="80" fixed="right">
+            <template #default="{ $index }">
+              <el-button link type="danger" @click="createDowns.splice($index, 1)">删除</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+
         <el-alert
           type="info"
           :closable="false"
-          title="创建后投射结果写入 sink.output.<任务名>；batch_size/batch_ms 同时作用于投射与全部下游。可稍后在查看页新增下游。消费组固定为 sink.<任务名>；SQL 首列必须是 _op（c/u/d），禁止 SELECT *。"
+          title="创建时投射结果写入 sink.output.<任务名>；可在上方添加初始下游（也可稍后在查看页再加）。batch_size/batch_ms 作用于投射与全部下游。消费组：投射 sink.<任务名>，下游 sink.<任务名>.<下游名>。SQL 首列必须是 _op（c/u/d），禁止 SELECT *。"
         />
       </el-form>
       <template #footer>
@@ -431,9 +472,10 @@
 
     <el-dialog
       v-model="addDownVisible"
-      :title="addDownSink ? `新增下游：${addDownSink}` : '新增下游'"
+      :title="addDownForCreate ? '新增下游（创建中）' : (addDownSink ? `新增下游：${addDownSink}` : '新增下游')"
       width="760px"
       destroy-on-close
+      append-to-body
       :close-on-click-modal="false"
       :close-on-press-escape="false"
     >
@@ -733,6 +775,7 @@ const editSQLForm = reactive({
 
 const addDownVisible = ref(false)
 const addDownSink = ref('')
+const addDownForCreate = ref(false)
 const downSaving = ref(false)
 
 const form = reactive({
@@ -749,6 +792,21 @@ const form = reactive({
   retention_ms: '7d',
   retention_bytes: '不限',
 })
+
+type CreateDownDraft = {
+  name: string
+  dst_engine: string
+  dst_table: string
+  offset: string
+  key_template: string
+  enable_delete: boolean
+  topic_partitions?: number
+  topic_replication?: number
+  retention_ms?: string
+  retention_bytes?: string
+}
+
+const createDowns = ref<CreateDownDraft[]>([])
 
 const downForm = reactive({
   name: '',
@@ -1007,7 +1065,7 @@ function resetForm() {
 function resetDownForm() {
   Object.assign(downForm, {
     name: '',
-    dst_engine: dstEngines.value[0]?.name || '',
+    dst_engine: '',
     dst_table: '',
     offset: 'earliest',
     key_template: '',
@@ -1018,13 +1076,72 @@ function resetDownForm() {
     retention_bytes: '不限',
   })
   downDstObjects.value = []
-  if (downForm.dst_engine && downDstNeedsTable.value && downDstType.value !== 'kafka') void loadDownDstObjects()
 }
 
 function openCreate() {
   resetForm()
+  createDowns.value = []
   createVisible.value = true
 }
+
+function openAddCreateDownstream() {
+  addDownForCreate.value = true
+  addDownSink.value = ''
+  resetDownForm()
+  addDownVisible.value = true
+}
+
+/** 校验当前 downForm，成功返回 payload；失败已弹 warning 并返回 null。 */
+function buildDownstreamFromForm(existingNames: string[]): CreateDownDraft | null {
+  if (!downForm.name.trim() || !downForm.dst_engine) {
+    ElMessage.warning('请填写下游名与目标引擎')
+    return null
+  }
+  const name = downForm.name.trim().toLowerCase()
+  if (existingNames.some((n) => n.toLowerCase() === name)) {
+    ElMessage.warning(`下游名已存在：${name}`)
+    return null
+  }
+  if (downDstNeedsTable.value && !downForm.dst_table.trim()) {
+    ElMessage.warning(`请填写${downDstTableLabel.value}`)
+    return null
+  }
+  const offset = downForm.offset.trim() || 'earliest'
+  if (!isValidOffsetSpec(offset)) {
+    ElMessage.warning('初始 Offset 须为 earliest / latest 或非负整数')
+    return null
+  }
+  if (downDstKeyRequired.value && !downForm.key_template.trim()) {
+    ElMessage.warning('请填写 Key 模板')
+    return null
+  }
+  if (!downDstKeyAllowed.value && downForm.key_template.trim()) {
+    ElMessage.warning('当前目标类型不支持 Key 模板')
+    return null
+  }
+  if (downDstType.value === 'kafka') {
+    if (!isValidRetentionMS(downForm.retention_ms) || !isValidRetentionBytes(downForm.retention_bytes)) {
+      ElMessage.warning('下游保留时间/Bytes 格式无效（如 3d、5gb、不限）')
+      return null
+    }
+  }
+  const payload: CreateDownDraft = {
+    name,
+    dst_engine: downForm.dst_engine,
+    dst_table: downDstNeedsTable.value ? downForm.dst_table.trim() : '',
+    offset,
+    key_template: downForm.key_template.trim(),
+    enable_delete: downForm.enable_delete,
+  }
+  if (downDstType.value === 'kafka') {
+    payload.topic_partitions = downForm.topic_partitions
+    payload.topic_replication = downForm.topic_replication
+    payload.retention_ms = downForm.retention_ms.trim()
+    payload.retention_bytes = downForm.retention_bytes.trim()
+  }
+  return payload
+}
+
 
 function openView(row: SinkItem) {
   viewRow.value = row
@@ -1052,6 +1169,7 @@ function openEditSQL(row: SinkItem) {
 }
 
 function openAddDownstream(row: SinkItem) {
+  addDownForCreate.value = false
   addDownSink.value = row.name
   resetDownForm()
   addDownVisible.value = true
@@ -1139,10 +1257,15 @@ async function saveCreate() {
         topic_replication: form.topic_replication,
         retention_ms: form.retention_ms.trim(),
         retention_bytes: form.retention_bytes.trim(),
-        downstreams: [],
+        downstreams: createDowns.value,
       },
     })
-    ElMessage.success(`已创建 SINK：${form.name.trim()}（投射 topic：sink.output.${form.name.trim().toLowerCase()}）`)
+    const n = createDowns.value.length
+    ElMessage.success(
+      n
+        ? `已创建 SINK：${form.name.trim()}（投射 + ${n} 个下游）`
+        : `已创建 SINK：${form.name.trim()}（仅投射，可稍后加下游）`,
+    )
     createVisible.value = false
     await load()
   } catch (e: any) {
@@ -1153,57 +1276,31 @@ async function saveCreate() {
 }
 
 async function saveAddDownstream() {
+  if (addDownForCreate.value) {
+    const draft = buildDownstreamFromForm(createDowns.value.map((d) => d.name))
+    if (!draft) return
+    createDowns.value.push(draft)
+    addDownVisible.value = false
+    addDownForCreate.value = false
+    ElMessage.success(`已添加下游：${draft.name}`)
+    return
+  }
   if (!addDownSink.value) {
     ElMessage.warning('任务名缺失')
     return
   }
-  if (!downForm.name.trim() || !downForm.dst_engine) {
-    ElMessage.warning('请填写下游名与目标引擎')
-    return
-  }
-  if (downDstNeedsTable.value && !downForm.dst_table.trim()) {
-    ElMessage.warning(`请填写${downDstTableLabel.value}`)
-    return
-  }
-  const offset = downForm.offset.trim() || 'earliest'
-  if (!isValidOffsetSpec(offset)) {
-    ElMessage.warning('初始 Offset 须为 earliest / latest 或非负整数')
-    return
-  }
-  if (downDstKeyRequired.value && !downForm.key_template.trim()) {
-    ElMessage.warning('该目标类型必须填写 Key 模板')
-    return
-  }
-  if (!downDstKeyAllowed.value && downForm.key_template.trim()) {
-    ElMessage.warning('该目标类型不支持 Key 模板')
-    return
-  }
-  if (downDstType.value === 'kafka') {
-    if (!isValidRetentionMS(downForm.retention_ms) || !isValidRetentionBytes(downForm.retention_bytes)) {
-      ElMessage.warning('保留时间/Bytes 格式无效（如 3d、5gb、不限）')
-      return
-    }
-  }
+  const draft = buildDownstreamFromForm([])
+  if (!draft) return
   downSaving.value = true
   acting.value = addDownSink.value
   try {
-    const payload: Record<string, any> = {
-      sink_name: addDownSink.value,
-      name: downForm.name.trim(),
-      dst_engine: downForm.dst_engine,
-      dst_table: downDstNeedsTable.value ? downForm.dst_table.trim() : '',
-      offset,
-      key_template: downForm.key_template.trim(),
-      enable_delete: downForm.enable_delete,
-    }
-    if (downDstType.value === 'kafka') {
-      payload.topic_partitions = downForm.topic_partitions
-      payload.topic_replication = downForm.topic_replication
-      payload.retention_ms = downForm.retention_ms.trim()
-      payload.retention_bytes = downForm.retention_bytes.trim()
-    }
-    await ws.request('sink_add_downstream', { payload })
-    ElMessage.success(`已新增下游：${downForm.name.trim()}`)
+    await ws.request('sink_add_downstream', {
+      payload: {
+        sink_name: addDownSink.value,
+        ...draft,
+      },
+    })
+    ElMessage.success(`已新增下游：${draft.name}`)
     addDownVisible.value = false
     await load()
   } catch (e: any) {
@@ -1492,14 +1589,14 @@ async function drop(row: SinkItem) {
       `删除 SINK「${row.name}」将全部移除：\n` +
         `· 投射定义与投射 worker\n` +
         `· 全部下游（${downN}）定义与 worker\n` +
-        `· 投射消费组 ${group} 及全部下游消费组\n` +
-        `（不删除 Kafka 投射 topic ${row.output_topic || `sink.output.${row.name}`}）`,
+        `· 投射 topic ${row.output_topic || `sink.output.${row.name}`}\n` +
+        `· 投射消费组 ${group} 及全部下游消费组`,
       '删除确认',
       {
         type: 'warning',
         distinguishCancelAndClose: true,
         confirmButtonText: '全部删除（含消费组）',
-        cancelButtonText: '删除定义，保留消费组',
+        cancelButtonText: '删除定义与 topic，保留消费组',
       },
     )
     deleteGroup = true
@@ -1514,8 +1611,8 @@ async function drop(row: SinkItem) {
     })
     ElMessage.success(
       deleteGroup
-        ? `已全部删除（投射+下游+消费组）：${row.name}`
-        : `已删除投射与全部下游定义（保留消费组）：${row.name}`,
+        ? `已全部删除（投射+下游+topic+消费组）：${row.name}`
+        : `已删除投射、下游与 output topic（保留消费组）：${row.name}`,
     )
     viewVisible.value = false
     viewDownVisible.value = false
@@ -1536,6 +1633,12 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.down-names {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  vertical-align: middle;
+}
 .src-topic-row {
   display: flex;
   align-items: center;

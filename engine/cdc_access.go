@@ -36,6 +36,7 @@ type KafkaAccess interface {
 	KafkaClient() *kafka.Client
 	TopicPartitions(ctx context.Context, topic string) ([]int, error)
 	EnsureTopic(ctx context.Context, topic string, partitions, replication int, retentionMS, retentionBytes string) error
+	DeleteTopic(ctx context.Context, topic string) error
 	CommitGroupOffsets(ctx context.Context, group, topic string, parts []int, mode string, absolute *int64) error
 	DeleteConsumerGroupID(ctx context.Context, group string) error
 }
@@ -302,6 +303,33 @@ func (e *kafkaEngine) CommitGroupOffsets(ctx context.Context, group, topic strin
 		if p.Error != nil {
 			return p.Error
 		}
+	}
+	return nil
+}
+
+func (e *kafkaEngine) DeleteTopic(ctx context.Context, topic string) error {
+	topic = strings.TrimSpace(topic)
+	if topic == "" {
+		return fmt.Errorf("topic required")
+	}
+	if strings.HasPrefix(topic, "__") {
+		return fmt.Errorf("topic name must not start with __")
+	}
+	resp, err := e.client().DeleteTopics(ctx, &kafka.DeleteTopicsRequest{
+		Addr:   e.addr(),
+		Topics: []string{topic},
+	})
+	if err != nil {
+		return err
+	}
+	if terr, ok := resp.Errors[topic]; ok && terr != nil {
+		msg := strings.ToLower(terr.Error())
+		if errors.Is(terr, kafka.UnknownTopicOrPartition) ||
+			strings.Contains(msg, "unknown topic") ||
+			strings.Contains(msg, "does not exist") {
+			return nil
+		}
+		return terr
 	}
 	return nil
 }

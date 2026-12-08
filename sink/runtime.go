@@ -387,19 +387,9 @@ func runProjectOnce(ctx context.Context, stopping <-chan struct{}, cfg app.SinkC
 		if err := kw.Close(); err != nil {
 			app.Logger.Warn("sink project kafka writer close", zap.String("name", cfg.Name), zap.Error(err))
 		}
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			if err := reader.Close(); err != nil {
-				app.Logger.Warn("sink project kafka reader close", zap.String("name", cfg.Name), zap.Error(err))
-			}
-		}()
-		timer := time.NewTimer(time.Second)
-		defer timer.Stop()
-		select {
-		case <-done:
-		case <-timer.C:
-			app.Logger.Warn("sink project reader close slow, skip wait", zap.String("name", cfg.Name))
+		// 必须等 reader 真正离开消费组，否则随后 DeleteGroups 会报 Non Empty Group。
+		if err := reader.Close(); err != nil {
+			app.Logger.Warn("sink project kafka reader close", zap.String("name", cfg.Name), zap.Error(err))
 		}
 	}()
 
@@ -529,21 +519,10 @@ func runDownstreamOnce(ctx context.Context, stopping <-chan struct{}, sink app.S
 					zap.String("sink", sink.Name), zap.String("downstream", ds.Name), zap.Error(err))
 			}
 		}
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			if err := reader.Close(); err != nil {
-				app.Logger.Warn("sink downstream kafka reader close",
-					zap.String("sink", sink.Name), zap.String("downstream", ds.Name), zap.Error(err))
-			}
-		}()
-		timer := time.NewTimer(time.Second)
-		defer timer.Stop()
-		select {
-		case <-done:
-		case <-timer.C:
-			app.Logger.Warn("sink downstream reader close slow, skip wait",
-				zap.String("sink", sink.Name), zap.String("downstream", ds.Name))
+		// 必须等 reader 真正离开消费组，否则随后 DeleteGroups 会报 Non Empty Group。
+		if err := reader.Close(); err != nil {
+			app.Logger.Warn("sink downstream kafka reader close",
+				zap.String("sink", sink.Name), zap.String("downstream", ds.Name), zap.Error(err))
 		}
 	}()
 

@@ -966,11 +966,17 @@ func drop(ctx context.Context, name string, deleteGroup bool) error {
 			}
 		}
 	}
+	outTopic := app.SinkOutputTopic(cfg.Name)
+	if err := deleteTopicOn(ctx, cfg.SrcDB, outTopic); err != nil {
+		app.Logger.Warn("sink drop delete output topic",
+			zap.String("name", name), zap.String("topic", outTopic), zap.Error(err))
+	}
 	if err := app.DeleteSink(ctx, name); err != nil {
 		return err
 	}
 	app.Logger.Info("sink dropped",
 		zap.String("name", name),
+		zap.String("output_topic", outTopic),
 		zap.Int("downstreams", len(downs)),
 		zap.Bool("delete_group", deleteGroup))
 	return nil
@@ -989,9 +995,44 @@ func deleteConsumerGroupOn(ctx context.Context, srcDB, groupID string) error {
 	if !ok {
 		return fmt.Errorf("source kafka %s unavailable", srcDB)
 	}
+	var last error
+	for attempt := 0; attempt < 8; attempt++ {
+		qctx, cancel := context.WithTimeout(ctx, kafkaOpTimeout)
+		last = srcKafka.DeleteConsumerGroupID(qctx, groupID)
+		cancel()
+		if last == nil {
+			return nil
+		}
+		msg := strings.ToLower(last.Error())
+		// 成员尚未完全离开时重试。
+		if !strings.Contains(msg, "non empty") && !strings.Contains(msg, "not empty") {
+			return last
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 500 * time.Millisecond):
+		}
+	}
+	return last
+}
+
+func deleteTopicOn(ctx context.Context, srcDB, topic string) error {
+	r, err := requireRegistry()
+	if err != nil {
+		return err
+	}
+	srcEng, ok := r.Get(srcDB)
+	if !ok {
+		return fmt.Errorf("source kafka %s not found", srcDB)
+	}
+	srcKafka, ok := engine.AsKafkaAccess(srcEng)
+	if !ok {
+		return fmt.Errorf("source kafka %s unavailable", srcDB)
+	}
 	qctx, cancel := context.WithTimeout(ctx, kafkaOpTimeout)
 	defer cancel()
-	return srcKafka.DeleteConsumerGroupID(qctx, groupID)
+	return srcKafka.DeleteTopic(qctx, topic)
 }
 
 // ExportItem is one SINK definition for import/export JSON.

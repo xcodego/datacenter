@@ -148,7 +148,9 @@ func (s *Server) dispatch(ctx context.Context, req *wsRequest) wsResponse {
 			return s.handleSavedQueries(req)
 		case "cdc_list", "cdc_create_mysql", "cdc_create_tidb", "cdc_pause", "cdc_resume", "cdc_drop", "cdc_export", "cdc_import":
 			return s.handleCDC(ctx, req, sess)
-		case "sink_list", "sink_create", "sink_update_sql", "sink_pause", "sink_resume", "sink_drop", "sink_export", "sink_import":
+		case "sink_list", "sink_create", "sink_add_downstream", "sink_drop_downstream",
+			"sink_pause_downstream", "sink_resume_downstream", "sink_update_sql",
+			"sink_pause", "sink_resume", "sink_drop", "sink_export", "sink_import":
 			return s.handleSink(ctx, req, sess)
 		default:
 			return wsResponse{ID: req.ID, OK: false, Error: "unknown action"}
