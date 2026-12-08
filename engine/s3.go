@@ -23,13 +23,13 @@ type s3Engine struct {
 }
 
 func newS3(name string, ds app.DataSource) (*s3Engine, error) {
-	endpoint := ds.Host
+	endpoint := ds.Addr()
 	scheme := "http"
 	if ds.TLSEnabled() {
 		scheme = "https"
 	}
-	if ds.Port > 0 && !strings.Contains(endpoint, "://") {
-		endpoint = fmt.Sprintf("%s://%s:%d", scheme, ds.Host, ds.Port)
+	if !strings.Contains(endpoint, "://") {
+		endpoint = fmt.Sprintf("%s://%s", scheme, endpoint)
 	} else if ds.TLSEnabled() && strings.HasPrefix(endpoint, "http://") {
 		endpoint = "https://" + strings.TrimPrefix(endpoint, "http://")
 	}

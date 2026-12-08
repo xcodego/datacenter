@@ -13,6 +13,54 @@
       <div class="engine-tree">
         <div style="margin-bottom:8px;font-weight:600">导航</div>
 
+        <!-- exchanges（RabbitMQ） -->
+        <div v-if="caps.exchanges" class="tree-node">
+          <div class="tree-node-label" @click="exchangesExpanded = !exchangesExpanded">
+            <el-icon class="tree-caret">
+              <Plus v-if="!exchangesExpanded" />
+              <Minus v-else />
+            </el-icon>
+            <span>exchanges</span>
+            <span class="tree-count">({{ allExchangeItems.length }})</span>
+          </div>
+          <div v-show="exchangesExpanded" class="tree-children">
+            <el-input
+              v-model="exchangeKeyword"
+              clearable
+              size="small"
+              placeholder="搜索 exchange"
+              style="margin-bottom: 8px"
+            />
+            <div style="display:flex;gap:6px;margin-bottom:8px">
+              <el-button type="primary" size="small" style="flex:1" @click="startCreateExchange">新增 exchange</el-button>
+              <el-button
+                v-if="panel === 'create-exchange'"
+                size="small"
+                style="flex:1"
+                @click="cancelCreateExchange"
+              >取消</el-button>
+            </div>
+            <div class="nav-table-list">
+              <div v-if="panel === 'create-exchange'" class="nav-table-item active">
+                {{ newExchangeName.trim() || '新建 exchange…' }}
+              </div>
+              <div
+                v-for="ex in filteredExchanges"
+                :key="ex.key"
+                class="nav-table-item"
+                :class="{ active: panel === 'exchange' && currentExchange === ex.name }"
+                @click="selectExchange(ex.name)"
+              >
+                <span class="nav-ex-name">{{ ex.display }}</span>
+                <span class="nav-ex-rate">{{ formatRmqRate(ex.message_rate) }}</span>
+              </div>
+              <div v-if="!filteredExchanges.length && panel !== 'create-exchange'" class="nav-empty">
+                {{ exchangeKeyword.trim() ? '无匹配 exchange' : '暂无 exchange' }}
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- 对象列表：加号展开后再搜索（redis 等仅 queries 引擎不展示） -->
         <div v-if="caps.objects" class="tree-node">
           <div class="tree-node-label" @click="tablesExpanded = !tablesExpanded">
@@ -33,7 +81,15 @@
             />
             <div v-if="caps.createTable" style="display:flex;gap:6px;margin-bottom:8px">
               <el-button type="primary" size="small" style="flex:1" @click="startCreateTable">
-                {{ caps.objectKind === 'index' ? '新增 index' : caps.objectKind === 'topic' ? '新增 topic' : '新增表' }}
+                {{
+                  caps.objectKind === 'index'
+                    ? '新增 index'
+                    : caps.objectKind === 'topic'
+                      ? '新增 topic'
+                      : caps.objectKind === 'queue'
+                        ? '新增 queue'
+                        : '新增表'
+                }}
               </el-button>
               <el-button
                 v-if="panel === 'create'"
@@ -47,7 +103,16 @@
                 v-if="panel === 'create'"
                 class="nav-table-item active"
               >
-                {{ newTableName.trim() || (caps.objectKind === 'index' ? '新建 index…' : caps.objectKind === 'topic' ? '新建 topic…' : '新建表…') }}
+                {{
+                  newTableName.trim() ||
+                  (caps.objectKind === 'index'
+                    ? '新建 index…'
+                    : caps.objectKind === 'topic'
+                      ? '新建 topic…'
+                      : caps.objectKind === 'queue'
+                        ? '新建 queue…'
+                        : '新建表…')
+                }}
               </div>
               <div
                 v-for="t in filteredTables"
@@ -56,7 +121,18 @@
                 :class="{ active: panel === 'table' && currentTable === t }"
                 @click="selectTable(t)"
               >
-                {{ t }}
+                <template v-if="caps.objectKind === 'queue'">
+                  <span
+                    class="nav-ex-name"
+                    :class="{ 'is-backlog': (rmqQueueNavStats[t]?.messages || 0) > 10000 }"
+                  >{{ t }}</span>
+                  <span class="nav-ex-rate">{{ formatRmqRate(rmqQueueNavStats[t]?.publish_rate) }}</span>
+                </template>
+                <template v-else-if="caps.objectKind === 'topic'">
+                  <span class="nav-ex-name">{{ t }}</span>
+                  <span class="nav-ex-rate">{{ formatRmqRate(kafkaTopicNavStats[t]?.write_rate) }}</span>
+                </template>
+                <template v-else>{{ t }}</template>
               </div>
               <div v-if="!filteredTables.length && panel !== 'create'" class="nav-empty">
                 {{ tableKeyword.trim() ? `无匹配 ${caps.objectKind}` : `暂无 ${caps.objectKind}` }}
@@ -162,6 +238,44 @@
           </div>
         </div>
 
+        <!-- queries：加号展开（Kafka 等不展示） -->
+        <div v-if="caps.queries" class="tree-node">
+          <div class="tree-node-label" @click="queriesExpanded = !queriesExpanded">
+            <el-icon class="tree-caret">
+              <Plus v-if="!queriesExpanded" />
+              <Minus v-else />
+            </el-icon>
+            <span>queries</span>
+            <span class="tree-count">({{ savedQueries.length }})</span>
+          </div>
+          <div v-show="queriesExpanded" class="tree-children">
+            <el-input
+              v-model="queryKeyword"
+              clearable
+              size="small"
+              placeholder="搜索 query"
+              style="margin-bottom: 8px"
+            />
+            <el-button type="primary" size="small" style="width:100%;margin-bottom:8px" @click="startCreateQuery">
+              新增 query
+            </el-button>
+            <div class="nav-table-list">
+              <div
+                v-for="q in filteredQueries"
+                :key="q.id"
+                class="nav-table-item"
+                :class="{ active: panel === 'query' && currentQueryId === q.id }"
+                @click="selectQuery(q)"
+              >
+                {{ q.name }}
+              </div>
+              <div v-if="!filteredQueries.length" class="nav-empty">
+                {{ queryKeyword.trim() ? '无匹配 query' : '暂无 query' }}
+              </div>
+            </div>
+          </div>
+        </div>
+
       </div>
 
       <div class="engine-work">
@@ -200,12 +314,11 @@
               :style="{ height: '100%' }"
             />
           </div>
-          <div v-if="queryStatusText || error || stmtResults.length || running" class="query-status-bar">
+          <div v-if="queryStatusText || stmtResults.length || running" class="query-status-bar">
             <div class="query-status-left">
               <span v-if="running" style="color:#409eff">
                 执行中… {{ stmtResults.length }}/{{ stmtTotal }}
               </span>
-              <span v-else-if="error" style="color:#f56c6c">{{ error }}</span>
               <span v-else-if="queryStatusText" style="color:#606266">{{ queryStatusText }}</span>
             </div>
             <el-button
@@ -912,23 +1025,181 @@
           </el-form>
         </template>
 
+        <template v-else-if="panel === 'exchange' && currentExchange !== null">
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+            <el-tag type="warning">{{ exchangeDisplayName(currentExchange) }}</el-tag>
+            <el-tag type="success">exchange</el-tag>
+            <el-tag v-if="rmqExchangeInfo.type" type="info">{{ rmqExchangeInfo.type }}</el-tag>
+            <el-tag type="warning">{{ formatRmqRate(rmqExchangeDisplayRate) }}</el-tag>
+            <el-button link type="primary" :loading="running" @click="loadRmqExchange">刷新</el-button>
+            <el-button
+              v-if="canDeleteExchange(currentExchange)"
+              link
+              type="danger"
+              :disabled="running"
+              @click="deleteCurrentExchange"
+            >删除</el-button>
+          </div>
+          <div v-if="error" style="color:#f56c6c;margin-bottom:8px">{{ error }}</div>
+          <el-tabs v-model="rmqExchangeTab">
+            <el-tab-pane label="消息速度" name="rates">
+              <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <el-switch v-model="rmqExchangeRateAutoRefresh" active-text="自动刷新" />
+                <el-button size="small" :loading="running" @click="loadRmqExchange">刷新</el-button>
+                <span style="color:#909399;font-size:13px">2s 刷新 · Management 采样 · 有流量时才会 > 0</span>
+              </div>
+              <div class="rmq-rate-cards">
+                <div class="rmq-rate-card">
+                  <div class="rmq-rate-label">Publish In</div>
+                  <div class="rmq-rate-value">{{ formatRmqRate(Number(rmqExchangeInfo.publish_in_rate || 0)) }}</div>
+                </div>
+                <div class="rmq-rate-card">
+                  <div class="rmq-rate-label">Publish Out</div>
+                  <div class="rmq-rate-value">{{ formatRmqRate(Number(rmqExchangeInfo.publish_out_rate || 0)) }}</div>
+                </div>
+                <div class="rmq-rate-card primary">
+                  <div class="rmq-rate-label">消息速度</div>
+                  <div class="rmq-rate-value">{{ formatRmqRate(rmqExchangeDisplayRate) }}</div>
+                </div>
+              </div>
+            </el-tab-pane>
+            <el-tab-pane label="绑定" name="bindings">
+              <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <el-button type="primary" size="small" :disabled="running" @click="startBindFromExchange">新增绑定</el-button>
+                <el-button size="small" :loading="running" @click="loadRmqExchange">刷新</el-button>
+              </div>
+              <div v-if="creatingBind" style="margin-bottom:12px;padding:12px;border:1px solid #ebeef5;border-radius:6px">
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <el-select v-model="bindForm.destination" filterable allow-create size="small" placeholder="目标 queue" style="width:220px">
+                    <el-option v-for="q in allTableNames" :key="q" :label="q" :value="q" />
+                  </el-select>
+                  <el-input v-model="bindForm.routingKey" size="small" placeholder="routing key" style="width:180px" />
+                  <el-button type="success" size="small" :loading="running" @click="saveBindFromExchange">绑定</el-button>
+                  <el-button size="small" @click="creatingBind = false">取消</el-button>
+                </div>
+              </div>
+              <el-table :data="rmqBindingRows" border stripe size="small" empty-text="暂无绑定">
+                <el-table-column prop="destination" label="Destination" min-width="160" show-overflow-tooltip />
+                <el-table-column prop="destination_type" label="Type" width="100" />
+                <el-table-column prop="routing_key" label="Routing Key" min-width="140" show-overflow-tooltip />
+                <el-table-column label="操作" width="90" fixed="right">
+                  <template #default="{ row }">
+                    <el-button link type="danger" @click="unbindRow(row)">解绑</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-tab-pane>
+            <el-tab-pane label="发布" name="publish">
+              <el-form label-width="100px" size="small" style="max-width:720px">
+                <el-form-item label="Routing Key">
+                  <el-input v-model="rmqPublishForm.routingKey" placeholder="routing key" clearable />
+                </el-form-item>
+                <el-form-item label="Content-Type">
+                  <el-input v-model="rmqPublishForm.contentType" placeholder="text/plain" clearable />
+                </el-form-item>
+                <el-form-item label="Payload">
+                  <el-input v-model="rmqPublishForm.payload" type="textarea" :rows="8" placeholder="消息内容" />
+                </el-form-item>
+                <el-form-item>
+                  <el-button type="primary" :loading="running" @click="publishToExchange">发布</el-button>
+                </el-form-item>
+              </el-form>
+            </el-tab-pane>
+            <el-tab-pane label="详情" name="info">
+              <el-descriptions :column="1" border size="small">
+                <el-descriptions-item v-for="row in rmqExchangeInfoRows" :key="row.label" :label="row.label">
+                  <pre v-if="row.pre" class="mview-pre">{{ row.value }}</pre>
+                  <span v-else>{{ row.value }}</span>
+                </el-descriptions-item>
+              </el-descriptions>
+            </el-tab-pane>
+          </el-tabs>
+        </template>
+
+        <template v-else-if="panel === 'create-exchange'">
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+            <el-tag type="success">新建 exchange</el-tag>
+            <el-input v-model="newExchangeName" size="small" placeholder="exchange 名" style="width:220px" />
+            <el-button type="success" :loading="running" @click="saveCreateExchange">创建</el-button>
+          </div>
+          <div v-if="error" style="color:#f56c6c;margin-bottom:8px">{{ error }}</div>
+          <el-form label-width="108px" size="small" style="max-width:520px">
+            <el-form-item label="类型">
+              <el-select v-model="rmqExchangeForm.type" style="width:100%">
+                <el-option label="direct" value="direct" />
+                <el-option label="fanout" value="fanout" />
+                <el-option label="topic" value="topic" />
+                <el-option label="headers" value="headers" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="Durable">
+              <el-switch v-model="rmqExchangeForm.durable" />
+            </el-form-item>
+            <el-form-item label="Auto Delete">
+              <el-switch v-model="rmqExchangeForm.autoDelete" />
+            </el-form-item>
+            <el-form-item label="Internal">
+              <el-switch v-model="rmqExchangeForm.internal" />
+            </el-form-item>
+          </el-form>
+        </template>
+
         <template v-else-if="panel === 'create' || (panel === 'table' && currentTable)">
           <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
             <template v-if="panel === 'create'">
               <el-tag type="success">
-                {{ caps.objectKind === 'index' ? '新建 index' : caps.objectKind === 'topic' ? '新建 topic' : '新建表' }}
+                {{
+                  caps.objectKind === 'index'
+                    ? '新建 index'
+                    : caps.objectKind === 'topic'
+                      ? '新建 topic'
+                      : caps.objectKind === 'queue'
+                        ? '新建 queue'
+                        : '新建表'
+                }}
               </el-tag>
               <el-input
                 v-model="newTableName"
                 size="small"
-                :placeholder="caps.objectKind === 'index' ? 'index 名' : caps.objectKind === 'topic' ? 'topic 名' : '表名'"
+                :placeholder="
+                  caps.objectKind === 'index'
+                    ? 'index 名'
+                    : caps.objectKind === 'topic'
+                      ? 'topic 名'
+                      : caps.objectKind === 'queue'
+                        ? 'queue 名'
+                        : '表名'
+                "
                 style="width:220px"
               />
             </template>
             <template v-else>
               <el-tag type="warning">{{ currentTable }}</el-tag>
-              <el-tag type="info">{{ caps.objectKind === 'topic' ? 'topic' : (caps.objectKind === 'index' ? 'mapping' : '结构') }}</el-tag>
-              <el-button link type="primary" :loading="running" @click="caps.objectKind === 'topic' ? loadKafkaTopic() : loadTable()">刷新</el-button>
+              <el-tag type="info">
+                {{
+                  caps.objectKind === 'topic'
+                    ? 'topic'
+                    : caps.objectKind === 'queue'
+                      ? 'queue'
+                      : caps.objectKind === 'index'
+                        ? 'mapping'
+                        : '结构'
+                }}
+              </el-tag>
+              <template v-if="caps.objectKind === 'queue'">
+                <el-tag type="warning">{{ formatRmqCount(rmqQueueInfo.messages) }} msg</el-tag>
+                <el-tag type="danger">unack {{ formatRmqCount(rmqQueueInfo.messages_unacked) }}</el-tag>
+                <el-tag type="success">{{ formatRmqRate(rmqQueueDisplayRate) }}</el-tag>
+              </template>
+              <template v-else-if="caps.objectKind === 'topic'">
+                <el-tag type="success">{{ formatRmqRate(Number(kafkaTopicInfo.write_rate || 0)) }}</el-tag>
+              </template>
+              <el-button
+                link
+                type="primary"
+                :loading="running"
+                @click="caps.objectKind === 'topic' ? loadKafkaTopic() : caps.objectKind === 'queue' ? loadRmqQueue() : loadTable()"
+              >刷新</el-button>
               <el-button
                 v-if="caps.createTable"
                 link
@@ -936,6 +1207,13 @@
                 :disabled="running"
                 @click="deleteCurrentTable"
               >删除</el-button>
+              <el-button
+                v-if="caps.objectKind === 'queue'"
+                link
+                type="warning"
+                :disabled="running"
+                @click="purgeCurrentQueue"
+              >清空</el-button>
             </template>
             <el-button
               v-if="canSaveSchema"
@@ -945,13 +1223,139 @@
             >
               {{
                 panel === 'create'
-                  ? (caps.objectKind === 'index' ? '创建 index' : caps.objectKind === 'topic' ? '创建 topic' : '创建表')
+                  ? (caps.objectKind === 'index'
+                    ? '创建 index'
+                    : caps.objectKind === 'topic'
+                      ? '创建 topic'
+                      : caps.objectKind === 'queue'
+                        ? '创建 queue'
+                        : '创建表')
                   : '保存更改'
               }}
             </el-button>
           </div>
           <div v-if="error" style="color:#f56c6c;margin-bottom:8px">{{ error }}</div>
-          <template v-if="caps.objectKind === 'topic' && panel === 'create'">
+          <template v-if="caps.objectKind === 'queue' && panel === 'create'">
+            <el-form label-width="108px" size="small" style="max-width:520px">
+              <el-form-item label="Durable">
+                <el-switch v-model="rmqQueueForm.durable" />
+              </el-form-item>
+              <el-form-item label="Auto Delete">
+                <el-switch v-model="rmqQueueForm.autoDelete" />
+              </el-form-item>
+              <el-form-item label="Exclusive">
+                <el-switch v-model="rmqQueueForm.exclusive" />
+              </el-form-item>
+            </el-form>
+          </template>
+          <template v-else-if="caps.objectKind === 'queue'">
+            <el-tabs v-model="rmqQueueTab">
+              <el-tab-pane label="消息速度" name="rates">
+                <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <el-switch v-model="rmqQueueRateAutoRefresh" active-text="自动刷新" />
+                  <el-button size="small" :loading="running" @click="loadRmqQueue()">刷新</el-button>
+                  <span style="color:#909399;font-size:13px">2s 刷新 · Management 采样</span>
+                </div>
+                <div class="rmq-rate-cards" style="margin-bottom:12px">
+                  <div class="rmq-rate-card primary">
+                    <div class="rmq-rate-label">Messages</div>
+                    <div class="rmq-rate-value">{{ formatRmqCount(rmqQueueInfo.messages) }}</div>
+                    <div class="rmq-rate-sub">{{ formatRmqRate(Number(rmqQueueInfo.messages_rate || 0)) }}</div>
+                  </div>
+                  <div class="rmq-rate-card">
+                    <div class="rmq-rate-label">Ready</div>
+                    <div class="rmq-rate-value">{{ formatRmqCount(rmqQueueInfo.messages_ready) }}</div>
+                    <div class="rmq-rate-sub">{{ formatRmqRate(Number(rmqQueueInfo.messages_ready_rate || 0)) }}</div>
+                  </div>
+                  <div class="rmq-rate-card">
+                    <div class="rmq-rate-label">Unacked</div>
+                    <div class="rmq-rate-value">{{ formatRmqCount(rmqQueueInfo.messages_unacked) }}</div>
+                    <div class="rmq-rate-sub">{{ formatRmqRate(Number(rmqQueueInfo.messages_unacked_rate || 0)) }}</div>
+                  </div>
+                  <div class="rmq-rate-card">
+                    <div class="rmq-rate-label">Consumers</div>
+                    <div class="rmq-rate-value">{{ formatRmqCount(rmqQueueInfo.consumers) }}</div>
+                  </div>
+                </div>
+                <div class="rmq-rate-cards">
+                  <div class="rmq-rate-card">
+                    <div class="rmq-rate-label">Publish</div>
+                    <div class="rmq-rate-value">{{ formatRmqRate(Number(rmqQueueInfo.publish_rate || 0)) }}</div>
+                  </div>
+                  <div class="rmq-rate-card">
+                    <div class="rmq-rate-label">Deliver / Get</div>
+                    <div class="rmq-rate-value">{{ formatRmqRate(Number(rmqQueueInfo.deliver_get_rate || rmqQueueInfo.deliver_rate || 0)) }}</div>
+                  </div>
+                  <div class="rmq-rate-card">
+                    <div class="rmq-rate-label">Ack</div>
+                    <div class="rmq-rate-value">{{ formatRmqRate(Number(rmqQueueInfo.ack_rate || 0)) }}</div>
+                  </div>
+                </div>
+              </el-tab-pane>
+              <el-tab-pane label="数据" name="data">
+                <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <el-button type="primary" size="small" :loading="rmqDataLoading" @click="loadRmqData">查询</el-button>
+                  <el-button
+                    type="danger"
+                    size="small"
+                    :loading="rmqDataLoading"
+                    :disabled="!currentTable"
+                    @click="consumeRmqData"
+                  >消费并 ACK</el-button>
+                  <span style="color:#909399;font-size:13px">查询=预览（requeue，最多 50）· 消费并 ACK=拉模式循环（每批≤1000）</span>
+                </div>
+                <el-table :data="rmqDataRows" border stripe size="small" empty-text="暂无数据">
+                  <el-table-column prop="exchange" label="Exchange" width="140" show-overflow-tooltip />
+                  <el-table-column prop="routing_key" label="Routing Key" width="140" show-overflow-tooltip />
+                  <el-table-column prop="body" label="Body" min-width="280">
+                    <template #default="{ row }">
+                      <span class="kafka-data-cell" @dblclick.stop="openKafkaDataCell('Value', row.body)">{{ row.body }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="content_type" label="Content-Type" width="120" show-overflow-tooltip />
+                  <el-table-column prop="redelivered" label="Redelivered" width="110" />
+                </el-table>
+              </el-tab-pane>
+              <el-tab-pane label="发布" name="publish">
+                <el-form label-width="100px" size="small" style="max-width:720px">
+                  <el-form-item label="说明">
+                    <span style="color:#909399;font-size:13px">经 default exchange 按 queue 名作为 routing key 投递</span>
+                  </el-form-item>
+                  <el-form-item label="Content-Type">
+                    <el-input v-model="rmqPublishForm.contentType" placeholder="text/plain" clearable />
+                  </el-form-item>
+                  <el-form-item label="Payload">
+                    <el-input v-model="rmqPublishForm.payload" type="textarea" :rows="8" placeholder="消息内容" />
+                  </el-form-item>
+                  <el-form-item>
+                    <el-button type="primary" :loading="running" @click="publishToQueue">发布</el-button>
+                  </el-form-item>
+                </el-form>
+              </el-tab-pane>
+              <el-tab-pane label="绑定" name="bindings">
+                <el-table :data="rmqBindingRows" border stripe size="small" empty-text="暂无绑定">
+                  <el-table-column prop="source" label="Source Exchange" min-width="160" show-overflow-tooltip>
+                    <template #default="{ row }">{{ row.source || '(default)' }}</template>
+                  </el-table-column>
+                  <el-table-column prop="routing_key" label="Routing Key" min-width="140" show-overflow-tooltip />
+                  <el-table-column label="操作" width="90" fixed="right">
+                    <template #default="{ row }">
+                      <el-button link type="danger" @click="unbindRow(row)">解绑</el-button>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </el-tab-pane>
+              <el-tab-pane label="详情" name="info">
+                <el-descriptions :column="1" border size="small">
+                  <el-descriptions-item v-for="row in rmqQueueInfoRows" :key="row.label" :label="row.label">
+                    <pre v-if="row.pre" class="mview-pre">{{ row.value }}</pre>
+                    <span v-else>{{ row.value }}</span>
+                  </el-descriptions-item>
+                </el-descriptions>
+              </el-tab-pane>
+            </el-tabs>
+          </template>
+          <template v-else-if="caps.objectKind === 'topic' && panel === 'create'">
             <div style="margin-bottom:8px;color:#909399;font-size:13px">
               副本数不能超过 broker 数量；参数已填 Kafka 常见默认值，可按需修改。
             </div>
@@ -1050,25 +1454,12 @@
                   </div>
                 </div>
                 <el-table :data="topicGroupRows" border stripe size="small">
-                  <el-table-column prop="name" label="Group ID" min-width="180" show-overflow-tooltip />
-                  <el-table-column prop="state" label="State" width="110" />
-                  <el-table-column prop="member_count" label="Members" width="90" />
+                  <el-table-column prop="name" label="Group ID" width="500" show-overflow-tooltip />
                   <el-table-column label="Lag" width="100">
                     <template #default="{ row }">{{ row.total_lag == null ? '-' : row.total_lag }}</template>
                   </el-table-column>
-                  <el-table-column label="位点" min-width="280">
-                    <template #default="{ row }">
-                      <span v-if="!row.offsets?.length" style="color:#909399">-</span>
-                      <div v-else class="kafka-group-offsets">
-                        <div v-for="o in row.offsets" :key="o.partition">
-                          p{{ o.partition }}: {{ o.committed_display }}
-                          <span style="color:#909399">
-                            ({{ o.first_offset }}/{{ o.last_offset }}{{ o.lag == null ? '' : `, lag ${o.lag}` }})
-                          </span>
-                        </div>
-                      </div>
-                    </template>
-                  </el-table-column>
+                  <el-table-column prop="state" label="State" width="110" />
+                  <el-table-column prop="member_count" label="Members" width="90" />
                   <el-table-column label="操作" width="180" fixed="right">
                     <template #default="{ row }">
                       <el-button link type="primary" @click="openSetOffsets(row)">设置 offset</el-button>
@@ -1384,7 +1775,11 @@
               {{ engine?.type === 'risingwave' ? '字段只读；可在「索引」页增删二级索引' : '字段只读；可在「索引」页编辑跳数索引' }}
             </template>
             <template v-else>
-              该引擎结构只读
+              <template v-if="caps.queries">
+                该引擎结构只读，DDL 请在 queries 中执行
+                <el-button link type="primary" @click="startQueryForObject">新建 query</el-button>
+              </template>
+              <template v-else>该引擎结构只读</template>
             </template>
           </div>
           <div
@@ -1994,9 +2389,7 @@
 
         <el-empty
           v-else
-          :description="caps.mviews
-            ? `请选择 ${caps.objectLabel} / mviews`
-            : `请选择 ${caps.objectLabel} 下的对象`"
+          :description="emptyNavHint"
         />
       </div>
     </div>
@@ -2110,10 +2503,10 @@
         >{{ execCanceling ? '取消中…' : '取消执行' }}</el-button>
         <el-button v-else :disabled="running" @click="sqlDialogVisible = false">取消</el-button>
         <el-button
-          :type="sqlAction.startsWith('drop') || sqlAction === 'es-delete-index' || sqlAction === 'kafka-delete-group' || sqlAction === 'kafka-delete-topic' ? 'danger' : 'primary'"
+          :type="sqlAction.startsWith('drop') || sqlAction === 'es-delete-index' || sqlAction === 'kafka-delete-group' || sqlAction === 'kafka-delete-topic' || sqlAction === 'rmq-delete-queue' || sqlAction === 'rmq-delete-exchange' || sqlAction === 'rmq-purge-queue' ? 'danger' : 'primary'"
           :loading="running"
           @click="executeConfirmSQL"
-        >{{ sqlAction.startsWith('drop') || sqlAction === 'es-delete-index' || sqlAction === 'kafka-delete-group' || sqlAction === 'kafka-delete-topic' ? '确认删除' : '确认执行' }}</el-button>
+        >{{ sqlAction.startsWith('drop') || sqlAction === 'es-delete-index' || sqlAction === 'kafka-delete-group' || sqlAction === 'kafka-delete-topic' || sqlAction === 'rmq-delete-queue' || sqlAction === 'rmq-delete-exchange' || sqlAction === 'rmq-purge-queue' ? '确认删除' : '确认执行' }}</el-button>
       </template>
     </el-dialog>
 
@@ -2272,8 +2665,19 @@ const engine = computed(() => engines.state.list.find((e) => e.name === name.val
 const caps = computed(() => getEngineCaps(engine.value?.type))
 const isWorkbench = computed(() => caps.value.workbench)
 const database = computed(() => String(engine.value?.info?.database || ''))
+const emptyNavHint = computed(() => {
+  const parts: string[] = []
+  if (caps.value.exchanges) parts.push('exchanges')
+  if (caps.value.objects) parts.push(caps.value.objectLabel)
+  if (caps.value.mviews) parts.push('mviews')
+  if (caps.value.sinks) parts.push('sinks')
+  if (caps.value.queries) parts.push('queries')
+  if (!parts.length) return '请从左侧选择对象'
+  if (parts.length === 1) return `请选择 ${parts[0]} 下的对象`
+  return `请选择 ${parts.join(' / ')}`
+})
 
-const panel = ref<'query' | 'table' | 'create' | 'mview' | 'create-mview' | 'sink' | 'create-sink' | ''>('')
+const panel = ref<'query' | 'table' | 'create' | 'mview' | 'create-mview' | 'sink' | 'create-sink' | 'exchange' | 'create-exchange' | ''>('')
 /** 新建表向导里即使 schemaEdit=false（如 ClickHouse）也允许编辑字段 */
 const canEditSchema = computed(
   () => caps.value.schemaEdit || panel.value === 'create',
@@ -2285,7 +2689,8 @@ const canSaveSchema = computed(
     (caps.value.indexEdit && panel.value === 'table' && !!currentTable.value) ||
     (caps.value.objectKind === 'collection' && panel.value === 'table' && !!currentTable.value) ||
     (caps.value.objectKind === 'index' && panel.value === 'table' && !!currentTable.value) ||
-    (caps.value.objectKind === 'topic' && panel.value === 'table' && !!currentTable.value),
+    (caps.value.objectKind === 'topic' && panel.value === 'table' && !!currentTable.value) ||
+    (caps.value.objectKind === 'queue' && panel.value === 'create'),
 )
 const esFieldTypes = [
   'text',
@@ -2600,6 +3005,227 @@ const newSinkName = ref('')
 const sinkTab = ref<'info' | 'columns' | 'ddl'>('ddl')
 const sinkInfo = ref<Record<string, any>>({})
 const sinkCreateSQL = ref('')
+
+// ---- RabbitMQ exchanges / queues ----
+type RmqNavItem = { key: string; name: string; display: string; message_rate: number }
+const exchangesExpanded = ref(false)
+const exchangeKeyword = ref('')
+const allExchangeItems = ref<RmqNavItem[]>([])
+const currentExchange = ref<string | null>(null)
+const newExchangeName = ref('')
+const rmqExchangeTab = ref<'rates' | 'bindings' | 'publish' | 'info'>('rates')
+const rmqQueueTab = ref<'rates' | 'data' | 'publish' | 'bindings' | 'info'>('rates')
+const rmqExchangeInfo = ref<Record<string, any>>({})
+const rmqQueueInfo = ref<Record<string, any>>({})
+const rmqQueueNavStats = ref<Record<string, { publish_rate: number; messages: number }>>({})
+const kafkaTopicNavStats = ref<Record<string, { write_rate: number; end_offset: number }>>({})
+const rmqBindingRows = ref<Array<Record<string, any>>>([])
+const rmqDataRows = ref<Array<{
+  exchange: string
+  routing_key: string
+  body: string
+  content_type: string
+  redelivered: string
+}>>([])
+const rmqDataLoading = ref(false)
+const rmqConsumeLimitDefault = ref(50)
+const creatingBind = ref(false)
+const bindForm = ref({ destination: '', routingKey: '' })
+const rmqQueueForm = ref({ durable: true, autoDelete: false, exclusive: false })
+const rmqExchangeForm = ref({ type: 'direct', durable: true, autoDelete: false, internal: false })
+const rmqPublishForm = ref({ routingKey: '', contentType: 'text/plain', payload: '' })
+const rmqExchangeRateAutoRefresh = ref(true)
+const rmqQueueRateAutoRefresh = ref(true)
+let rmqExchangeRateTimer: ReturnType<typeof setInterval> | null = null
+let rmqQueueRateTimer: ReturnType<typeof setInterval> | null = null
+let rmqExchangeNavTimer: ReturnType<typeof setInterval> | null = null
+let rmqQueueNavTimer: ReturnType<typeof setInterval> | null = null
+let kafkaTopicNavTimer: ReturnType<typeof setInterval> | null = null
+let rmqExchangeNavLoading = false
+let rmqQueueNavLoading = false
+let kafkaTopicNavLoading = false
+
+function formatRmqRate(rate: number | null | undefined): string {
+  const n = Number(rate)
+  if (!Number.isFinite(n) || n <= 0) return '0.00/s'
+  if (n >= 1000) return `${(n / 1000).toFixed(2)}k/s`
+  return `${n.toFixed(2)}/s`
+}
+
+function formatRmqCount(v: unknown): string {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return '0'
+  return String(Math.round(n))
+}
+
+const rmqExchangeDisplayRate = computed(() => {
+  const info = rmqExchangeInfo.value || {}
+  const inRate = Number(info.publish_in_rate || 0)
+  const outRate = Number(info.publish_out_rate || 0)
+  if (inRate > 0) return inRate
+  if (outRate > 0) return outRate
+  return Number(info.message_rate || 0)
+})
+
+const rmqQueueDisplayRate = computed(() => {
+  const info = rmqQueueInfo.value || {}
+  const msgRate = Number(info.messages_rate || 0)
+  if (msgRate > 0) return msgRate
+  const pub = Number(info.publish_rate || 0)
+  if (pub > 0) return pub
+  return Number(info.message_rate || info.deliver_get_rate || info.deliver_rate || 0)
+})
+
+function exchangeDisplayName(name: string | null) {
+  if (name === null) return ''
+  return name === '' ? '(default)' : name
+}
+
+function canDeleteExchange(name: string | null) {
+  if (name === null || name === '') return false
+  return !name.startsWith('amq.')
+}
+
+function stopRmqExchangeRateTimer() {
+  if (rmqExchangeRateTimer) {
+    clearInterval(rmqExchangeRateTimer)
+    rmqExchangeRateTimer = null
+  }
+}
+
+function stopRmqQueueRateTimer() {
+  if (rmqQueueRateTimer) {
+    clearInterval(rmqQueueRateTimer)
+    rmqQueueRateTimer = null
+  }
+}
+
+function stopRmqExchangeNavTimer() {
+  if (rmqExchangeNavTimer) {
+    clearInterval(rmqExchangeNavTimer)
+    rmqExchangeNavTimer = null
+  }
+}
+
+function stopRmqQueueNavTimer() {
+  if (rmqQueueNavTimer) {
+    clearInterval(rmqQueueNavTimer)
+    rmqQueueNavTimer = null
+  }
+}
+
+function stopKafkaTopicNavTimer() {
+  if (kafkaTopicNavTimer) {
+    clearInterval(kafkaTopicNavTimer)
+    kafkaTopicNavTimer = null
+  }
+}
+
+function syncRmqExchangeNavTimer() {
+  stopRmqExchangeNavTimer()
+  if (!exchangesExpanded.value || !caps.value.exchanges) return
+  rmqExchangeNavTimer = setInterval(() => {
+    if (!running.value) void loadExchangeList()
+  }, 2000)
+}
+
+function syncRmqQueueNavTimer() {
+  stopRmqQueueNavTimer()
+  if (!tablesExpanded.value || caps.value.objectKind !== 'queue') return
+  rmqQueueNavTimer = setInterval(() => {
+    if (!running.value) void loadRmqQueueList()
+  }, 2000)
+}
+
+function syncKafkaTopicNavTimer() {
+  stopKafkaTopicNavTimer()
+  if (!tablesExpanded.value || caps.value.objectKind !== 'topic') return
+  kafkaTopicNavTimer = setInterval(() => {
+    if (!running.value) void loadKafkaTopicList()
+  }, 2000)
+}
+
+function syncRmqExchangeRateTimer() {
+  stopRmqExchangeRateTimer()
+  if (
+    panel.value === 'exchange' &&
+    currentExchange.value !== null &&
+    rmqExchangeTab.value === 'rates' &&
+    rmqExchangeRateAutoRefresh.value
+  ) {
+    rmqExchangeRateTimer = setInterval(() => {
+      if (!running.value) void loadRmqExchange({ silent: true })
+    }, 2000)
+  }
+}
+
+function syncRmqQueueRateTimer() {
+  stopRmqQueueRateTimer()
+  if (
+    panel.value === 'table' &&
+    caps.value.objectKind === 'queue' &&
+    !!currentTable.value &&
+    rmqQueueTab.value === 'rates' &&
+    rmqQueueRateAutoRefresh.value
+  ) {
+    rmqQueueRateTimer = setInterval(() => {
+      if (!running.value) void loadRmqQueue({ silent: true })
+    }, 2000)
+  }
+}
+
+const rmqExchangeInfoRows = computed(() => {
+  const info = rmqExchangeInfo.value || {}
+  const rows: Array<{ label: string; value: string; pre?: boolean }> = [
+    { label: 'Name', value: exchangeDisplayName(String(info.name ?? currentExchange.value ?? '')) },
+    { label: 'VHost', value: String(info.vhost ?? '/') },
+    { label: 'Type', value: String(info.type ?? '-') },
+    { label: 'Durable', value: String(!!info.durable) },
+    { label: 'Auto Delete', value: String(!!info.auto_delete) },
+    { label: 'Internal', value: String(!!info.internal) },
+    { label: 'Publish In', value: formatRmqCount(info.publish_in) },
+    { label: 'Publish In Rate', value: formatRmqRate(Number(info.publish_in_rate || 0)) },
+    { label: 'Publish Out', value: formatRmqCount(info.publish_out) },
+    { label: 'Publish Out Rate', value: formatRmqRate(Number(info.publish_out_rate || 0)) },
+  ]
+  if (info.arguments != null) {
+    rows.push({
+      label: 'Arguments',
+      value: typeof info.arguments === 'string' ? info.arguments : JSON.stringify(info.arguments, null, 2),
+      pre: true,
+    })
+  }
+  return rows
+})
+
+const rmqQueueInfoRows = computed(() => {
+  const info = rmqQueueInfo.value || {}
+  const rows: Array<{ label: string; value: string; pre?: boolean }> = [
+    { label: 'Name', value: String(info.name ?? currentTable.value ?? '') },
+    { label: 'VHost', value: String(info.vhost ?? '/') },
+    { label: 'Type', value: String(info.type ?? '-') },
+    { label: 'State', value: String(info.state ?? '-') },
+    { label: 'Durable', value: String(!!info.durable) },
+    { label: 'Auto Delete', value: String(!!info.auto_delete) },
+    { label: 'Exclusive', value: String(!!info.exclusive) },
+    { label: 'Messages', value: `${formatRmqCount(info.messages)} (${formatRmqRate(Number(info.messages_rate || 0))})` },
+    { label: 'Ready', value: `${formatRmqCount(info.messages_ready)} (${formatRmqRate(Number(info.messages_ready_rate || 0))})` },
+    { label: 'Unacked', value: `${formatRmqCount(info.messages_unacked)} (${formatRmqRate(Number(info.messages_unacked_rate || 0))})` },
+    { label: 'Consumers', value: formatRmqCount(info.consumers) },
+    { label: 'Publish', value: `${formatRmqCount(info.publish)} (${formatRmqRate(Number(info.publish_rate || 0))})` },
+    { label: 'Deliver/Get', value: `${formatRmqCount(info.deliver_get || info.deliver)} (${formatRmqRate(Number(info.deliver_get_rate || info.deliver_rate || 0))})` },
+    { label: 'Ack', value: `${formatRmqCount(info.ack)} (${formatRmqRate(Number(info.ack_rate || 0))})` },
+    { label: 'Node', value: String(info.node ?? '-') },
+  ]
+  if (info.arguments != null) {
+    rows.push({
+      label: 'Arguments',
+      value: typeof info.arguments === 'string' ? info.arguments : JSON.stringify(info.arguments, null, 2),
+      pre: true,
+    })
+  }
+  return rows
+})
 
 // ---- Kafka topic / consumer group ----
 type KafkaConfigRow = {
@@ -3053,6 +3679,14 @@ type SQLAction =
   | 'kafka-delete-group'
   | 'kafka-set-offsets'
   | 'kafka-create-group'
+  | 'rmq-create-queue'
+  | 'rmq-delete-queue'
+  | 'rmq-purge-queue'
+  | 'rmq-create-exchange'
+  | 'rmq-delete-exchange'
+  | 'rmq-bind'
+  | 'rmq-unbind'
+  | 'rmq-publish'
 const sqlAction = ref<SQLAction>('alter-table')
 const queryEditorHeight = ref(360)
 const hasSQLSelection = ref(false)
@@ -3061,22 +3695,31 @@ let runQueryHotkey: (() => void) | null = null
 
 const isEsConfirmAction = computed(() => sqlAction.value.startsWith('es-'))
 const isKafkaConfirmAction = computed(() => sqlAction.value.startsWith('kafka-'))
+const isRmqConfirmAction = computed(() => sqlAction.value.startsWith('rmq-'))
 const confirmDialogTitle = computed(() => {
   if (
     sqlAction.value.startsWith('drop') ||
     sqlAction.value === 'es-delete-index' ||
     sqlAction.value === 'kafka-delete-group' ||
-    sqlAction.value === 'kafka-delete-topic'
+    sqlAction.value === 'kafka-delete-topic' ||
+    sqlAction.value === 'rmq-delete-queue' ||
+    sqlAction.value === 'rmq-delete-exchange' ||
+    sqlAction.value === 'rmq-purge-queue'
   ) {
     return '确认删除'
   }
-  if (isEsConfirmAction.value || isKafkaConfirmAction.value || sqlAction.value === 'mongo-index') {
+  if (
+    isEsConfirmAction.value ||
+    isKafkaConfirmAction.value ||
+    isRmqConfirmAction.value ||
+    sqlAction.value === 'mongo-index'
+  ) {
     return '确认执行'
   }
   return '确认执行 SQL'
 })
 const confirmDialogHint = computed(() => {
-  if (isEsConfirmAction.value || isKafkaConfirmAction.value) {
+  if (isEsConfirmAction.value || isKafkaConfirmAction.value || isRmqConfirmAction.value) {
     return '可直接编辑下方 JSON（mutate payload），确认后执行'
   }
   if (sqlAction.value === 'mongo-index') return '可直接编辑下方语句，确认后按语句顺序执行'
@@ -3103,7 +3746,12 @@ function queryLangExt() {
 
 const sqlExtensions = computed(() => [sqlDialectExt(), oneDark, EditorView.lineWrapping])
 const confirmEditorExtensions = computed(() => {
-  if (isEsConfirmAction.value || isKafkaConfirmAction.value || sqlAction.value === 'mongo-index') {
+  if (
+    isEsConfirmAction.value ||
+    isKafkaConfirmAction.value ||
+    isRmqConfirmAction.value ||
+    sqlAction.value === 'mongo-index'
+  ) {
     return [javascript(), oneDark, EditorView.lineWrapping]
   }
   return sqlExtensions.value
@@ -3150,6 +3798,11 @@ const columnNameOptions = computed(() =>
 const currentQuery = computed(
   () => savedQueries.value.find((q) => q.id === currentQueryId.value) || null,
 )
+const filteredQueries = computed(() => {
+  const kw = queryKeyword.value.trim().toLowerCase()
+  if (!kw) return savedQueries.value
+  return savedQueries.value.filter((q) => q.name.toLowerCase().includes(kw))
+})
 let columnSortable: Sortable | null = null
 const indexSortables = new Map<string, Sortable>()
 const mysqlTypeOptions = [
@@ -3253,6 +3906,14 @@ const filteredSinks = computed(() => {
   const kw = sinkKeyword.value.trim().toLowerCase()
   if (!kw) return allSinkNames.value
   return allSinkNames.value.filter((t) => t.toLowerCase().includes(kw))
+})
+
+const filteredExchanges = computed(() => {
+  const kw = exchangeKeyword.value.trim().toLowerCase()
+  if (!kw) return allExchangeItems.value
+  return allExchangeItems.value.filter(
+    (ex) => ex.display.toLowerCase().includes(kw) || ex.name.toLowerCase().includes(kw),
+  )
 })
 
 const kafkaExtraConfigOptions = computed(() => {
@@ -3385,6 +4046,7 @@ function selectTable(t: string) {
   currentTable.value = t
   currentMView.value = ''
   currentSink.value = ''
+  currentExchange.value = null
   currentGroup.value = ''
   currentQueryId.value = null
   newTableName.value = ''
@@ -3419,6 +4081,22 @@ function selectTable(t: string) {
     topicGroupRows.value = []
     resetKafkaDataState()
     void loadKafkaTopic()
+    return
+  }
+  if (caps.value.objectKind === 'queue') {
+    schemaRows.value = []
+    originSchema.value = []
+    indexRows.value = []
+    originIndexes.value = []
+    error.value = ''
+    currentExchange.value = null
+    stopRmqExchangeRateTimer()
+    rmqQueueTab.value = 'rates'
+    rmqQueueRateAutoRefresh.value = true
+    rmqBindingRows.value = []
+    rmqDataRows.value = []
+    rmqPublishForm.value = { routingKey: '', contentType: 'text/plain', payload: '' }
+    void loadRmqQueue().then(() => syncRmqQueueRateTimer())
     return
   }
   loadTable()
@@ -3677,6 +4355,13 @@ async function loadKafkaTopic() {
     const nodes: any[] = data?.nodes || []
     const info = nodes.find((n) => n.kind === 'topic_info')
     kafkaTopicInfo.value = { ...(info?.meta || {}) }
+    kafkaTopicNavStats.value = {
+      ...kafkaTopicNavStats.value,
+      [topic]: {
+        write_rate: Number(info?.meta?.write_rate || 0),
+        end_offset: Number(info?.meta?.end_offset || 0),
+      },
+    }
     kafkaPartitionRows.value = nodes
       .filter((n) => n.kind === 'partition')
       .map((n) => ({ ...(n.meta || {}) }))
@@ -3803,6 +4488,53 @@ watch(kafkaTopicTab, (tab) => {
     if (!kafkaDataRows.value.length && !kafkaDataLoading.value) {
       void loadKafkaData(true)
     }
+  }
+})
+
+watch(rmqQueueTab, (tab) => {
+  if (tab === 'data' && caps.value.objectKind === 'queue' && currentTable.value) {
+    if (!rmqDataRows.value.length && !rmqDataLoading.value) {
+      void loadRmqData()
+    }
+  }
+  syncRmqQueueRateTimer()
+})
+
+watch(
+  [rmqExchangeTab, rmqExchangeRateAutoRefresh, panel, currentExchange],
+  () => {
+    syncRmqExchangeRateTimer()
+  },
+)
+
+watch(
+  [rmqQueueRateAutoRefresh, panel, currentTable],
+  () => {
+    syncRmqQueueRateTimer()
+  },
+)
+
+watch(exchangesExpanded, (expanded) => {
+  if (expanded && caps.value.exchanges) {
+    void loadExchangeList()
+    syncRmqExchangeNavTimer()
+  } else {
+    stopRmqExchangeNavTimer()
+  }
+})
+
+watch(tablesExpanded, (expanded) => {
+  if (expanded && caps.value.objectKind === 'queue') {
+    void loadRmqQueueList()
+    syncRmqQueueNavTimer()
+  } else {
+    stopRmqQueueNavTimer()
+  }
+  if (expanded && caps.value.objectKind === 'topic') {
+    void loadKafkaTopicList()
+    syncKafkaTopicNavTimer()
+  } else {
+    stopKafkaTopicNavTimer()
   }
 })
 
@@ -4709,6 +5441,64 @@ function selectSink(sk: string) {
   loadSink()
 }
 
+async function startQueryForObject() {
+  const obj = currentTable.value
+  queriesExpanded.value = true
+  let qname = ''
+  try {
+    const { value } = await ElMessageBox.prompt('请输入 query 名称', '新增 query', {
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      inputValue: obj ? `q_${obj}` : '',
+      inputPlaceholder: '随便填，如 查用户 / demo',
+      inputValidator: (v: string) => {
+        if (/^\s*$/.test(String(v ?? ''))) return '名称不能为空或全是空格'
+        const name = String(v).trim()
+        if (name.length > 128) return '名称最多 128 个字符'
+        return true
+      },
+    })
+    qname = String(value || '').trim()
+  } catch {
+    return
+  }
+  if (!qname) {
+    ElMessage.warning('名称不能为空或全是空格')
+    return
+  }
+  try {
+    const q = await ws.request('saved_query_create', {
+      engine: name.value,
+      payload: {
+        engine: name.value,
+        name: qname,
+        sql: defaultQueryText(obj),
+      },
+    })
+    await loadSavedQueries()
+    selectQuery(q)
+    ElMessage.success('已创建 query')
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  }
+}
+
+function selectQuery(q: SavedQueryItem) {
+  panel.value = 'query'
+  currentTable.value = ''
+  currentMView.value = ''
+  currentSink.value = ''
+  currentGroup.value = ''
+  newTableName.value = ''
+  currentQueryId.value = q.id
+  sql.value = q.sql ?? ''
+  result.value = null
+  stmtResults.value = []
+  stmtTotal.value = 0
+  queryElapsedMs.value = null
+  error.value = ''
+}
+
 async function loadSavedQueries() {
   try {
     const data = await ws.request('saved_query_list', {
@@ -4719,6 +5509,47 @@ async function loadSavedQueries() {
   } catch (e: any) {
     savedQueries.value = []
     error.value = e.message
+  }
+}
+
+async function startCreateQuery() {
+  queriesExpanded.value = true
+  let qname = ''
+  try {
+    const { value } = await ElMessageBox.prompt('请输入 query 名称', '新增 query', {
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      inputValue: '',
+      inputPlaceholder: '随便填，如 查用户 / demo',
+      inputValidator: (v: string) => {
+        if (/^\s*$/.test(String(v ?? ''))) return '名称不能为空或全是空格'
+        const name = String(v).trim()
+        if (name.length > 128) return '名称最多 128 个字符'
+        return true
+      },
+    })
+    qname = String(value || '').trim()
+  } catch {
+    return
+  }
+  if (!qname) {
+    ElMessage.warning('名称不能为空或全是空格')
+    return
+  }
+  try {
+    const q = await ws.request('saved_query_create', {
+      engine: name.value,
+      payload: {
+        engine: name.value,
+        name: qname,
+        sql: '',
+      },
+    })
+    await loadSavedQueries()
+    selectQuery(q)
+    ElMessage.success('已创建 query')
+  } catch (e: any) {
+    ElMessage.error(e.message)
   }
 }
 
@@ -5256,8 +6087,6 @@ async function runSavedQuery() {
           ms: Math.round(performance.now() - t0),
           error: msg,
         })
-        error.value = `第 ${i + 1} 条失败：${msg}`
-        ElMessage.error(error.value)
         stopped = true
         await nextTick()
         break
@@ -5326,9 +6155,7 @@ async function runSavedQuery() {
         ms: Math.round(performance.now() - t0),
         error: msg,
       })
-      error.value = msg
       queryElapsedMs.value = Math.round(performance.now() - started)
-      ElMessage.error(msg)
     } finally {
       running.value = false
       queryCanceling.value = false
@@ -5390,9 +6217,7 @@ async function runSavedQuery() {
         ms: Math.round(performance.now() - t0),
         error: msg,
       })
-      error.value = msg
       queryElapsedMs.value = Math.round(performance.now() - started)
-      ElMessage.error(msg)
     } finally {
       running.value = false
       queryCanceling.value = false
@@ -5444,8 +6269,6 @@ async function runSavedQuery() {
           ms: Math.round(performance.now() - t0),
           error: msg,
         })
-        error.value = `第 ${i + 1} 条失败：${msg}`
-        ElMessage.error(error.value)
         stopped = true
         await nextTick()
         break
@@ -5518,8 +6341,6 @@ async function runSavedQuery() {
         ms: Math.round(performance.now() - t0),
         error: msg,
       })
-      error.value = `第 ${i + 1} 条失败：${msg}`
-      ElMessage.error(error.value)
       stopped = true
       await nextTick()
       break
@@ -5562,6 +6383,7 @@ function startCreateTable() {
   currentTable.value = ''
   currentMView.value = ''
   currentSink.value = ''
+  currentExchange.value = null
   currentGroup.value = ''
   currentQueryId.value = null
   newTableName.value = ''
@@ -5575,6 +6397,15 @@ function startCreateTable() {
     kafkaPartitionRows.value = []
     topicGroupRows.value = []
     initCreateTopicConfigs()
+    schemaRows.value = []
+    originSchema.value = []
+    indexRows.value = []
+    originIndexes.value = []
+    return
+  }
+  if (caps.value.objectKind === 'queue') {
+    currentExchange.value = null
+    rmqQueueForm.value = { durable: true, autoDelete: false, exclusive: false }
     schemaRows.value = []
     originSchema.value = []
     indexRows.value = []
@@ -5725,7 +6556,7 @@ const cellDialogContent = ref('')
 
 const queryStatusText = computed(() => {
   if (running.value) return ''
-  if (!stmtResults.value.length && !error.value) return ''
+  if (!stmtResults.value.length) return ''
   const okCount = stmtResults.value.filter((s) => s.ok).length
   const failCount = stmtResults.value.length - okCount
   const parts = [`完成 ${okCount}/${stmtTotal.value || stmtResults.value.length}`]
@@ -6565,6 +7396,10 @@ function saveSchema() {
     void saveKafkaTopicConfigs()
     return
   }
+  if (caps.value.objectKind === 'queue') {
+    void saveCreateQueue()
+    return
+  }
   error.value = ''
   if (panel.value === 'create') {
     const tname = newTableName.value.trim()
@@ -7368,6 +8203,16 @@ function deleteCurrentTable() {
     sqlDialogVisible.value = true
     return
   }
+  if (caps.value.objectKind === 'queue') {
+    confirmSQL.value = JSON.stringify(
+      { op: 'delete_queue', queue: currentTable.value },
+      null,
+      2,
+    )
+    sqlAction.value = 'rmq-delete-queue'
+    sqlDialogVisible.value = true
+    return
+  }
   confirmSQL.value = `DROP TABLE ${tableRef()};`
   sqlAction.value = 'drop-table'
   sqlDialogVisible.value = true
@@ -7491,6 +8336,10 @@ async function executeConfirmSQL() {
     await executeKafkaMutateSQL()
     return
   }
+  if (sqlAction.value.startsWith('rmq-')) {
+    await executeRmqMutateSQL()
+    return
+  }
   const invalid = validateSQLText(confirmSQL.value)
   if (invalid) {
     ElMessage.warning(invalid)
@@ -7582,22 +8431,37 @@ async function loadSQLTree() {
   queryKeyword.value = ''
   mviewKeyword.value = ''
   sinkKeyword.value = ''
+  exchangeKeyword.value = ''
   tablesExpanded.value = false
-  queriesExpanded.value = !caps.value.objects
+  queriesExpanded.value = caps.value.queries && !caps.value.objects
   mviewsExpanded.value = false
   sinksExpanded.value = false
+  exchangesExpanded.value = false
   allTableNames.value = []
+  if (caps.value.exchanges) {
+    await loadExchangeList()
+  } else {
+    allExchangeItems.value = []
+  }
   if (caps.value.objects) {
-    try {
-      const data = await ws.request('browse', { engine: name.value, path: {} })
-      const kind = caps.value.objectKind
-      allTableNames.value = (data?.nodes || [])
-        .filter((n: any) => n.kind === kind || n.kind === 'table' || n.kind === 'collection' || n.kind === 'index')
-        .filter((n: any) => n.kind === kind)
-        .map((n: any) => String(n.name))
-    } catch (e: any) {
-      error.value = e.message
-      allTableNames.value = []
+    if (caps.value.objectKind === 'queue') {
+      await loadRmqQueueList()
+    } else if (caps.value.objectKind === 'topic') {
+      await loadKafkaTopicList()
+    } else {
+      try {
+        const data = await ws.request('browse', { engine: name.value, path: {} })
+        const kind = caps.value.objectKind
+        const nodes = (data?.nodes || []).filter((n: any) => n.kind === kind)
+        allTableNames.value = nodes.map((n: any) => String(n.name))
+        rmqQueueNavStats.value = {}
+        kafkaTopicNavStats.value = {}
+      } catch (e: any) {
+        error.value = e.message
+        allTableNames.value = []
+        rmqQueueNavStats.value = {}
+        kafkaTopicNavStats.value = {}
+      }
     }
   }
   if (caps.value.mviews) {
@@ -7610,7 +8474,11 @@ async function loadSQLTree() {
   } else {
     allSinkNames.value = []
   }
-  await loadSavedQueries()
+  if (caps.value.queries) {
+    await loadSavedQueries()
+  } else {
+    savedQueries.value = []
+  }
 }
 
 function browseObjPath(kind: string, table?: string): Record<string, string> {
@@ -7731,6 +8599,570 @@ async function loadSink() {
   } catch (e: any) {
     error.value = e.message
   } finally {
+    running.value = false
+  }
+}
+
+async function loadExchangeList() {
+  if (rmqExchangeNavLoading) return
+  rmqExchangeNavLoading = true
+  try {
+    const data = await ws.request('browse', {
+      engine: name.value,
+      path: { kind: 'exchange' },
+    })
+    allExchangeItems.value = (data?.nodes || [])
+      .filter((n: any) => n.kind === 'exchange')
+      .map((n: any) => {
+        const metaName = n.meta?.name
+        const name = metaName == null ? String(n.name ?? '') : String(metaName)
+        const display = name === '' ? '(default)' : String(n.name || name)
+        const inRate = Number(n.meta?.publish_in_rate || 0)
+        const outRate = Number(n.meta?.publish_out_rate || 0)
+        const message_rate = inRate > 0 ? inRate : outRate > 0 ? outRate : Number(n.meta?.message_rate || 0)
+        return { key: `${n.id || display}`, name, display, message_rate }
+      })
+  } catch (e: any) {
+    allExchangeItems.value = []
+    if (!error.value) error.value = e.message
+  } finally {
+    rmqExchangeNavLoading = false
+  }
+}
+
+async function loadRmqQueueList() {
+  if (caps.value.objectKind !== 'queue') return
+  if (rmqQueueNavLoading) return
+  rmqQueueNavLoading = true
+  try {
+    const data = await ws.request('browse', { engine: name.value, path: {} })
+    const nodes = (data?.nodes || []).filter((n: any) => n.kind === 'queue')
+    allTableNames.value = nodes.map((n: any) => String(n.name))
+    const stats: Record<string, { publish_rate: number; messages: number }> = {}
+    for (const n of nodes) {
+      const m = n.meta || {}
+      stats[String(n.name)] = {
+        publish_rate: Number(m.publish_rate || 0),
+        messages: Number(m.messages || 0),
+      }
+    }
+    rmqQueueNavStats.value = stats
+  } catch (e: any) {
+    allTableNames.value = []
+    rmqQueueNavStats.value = {}
+    if (!error.value) error.value = e.message
+  } finally {
+    rmqQueueNavLoading = false
+  }
+}
+
+async function loadKafkaTopicList() {
+  if (caps.value.objectKind !== 'topic') return
+  if (kafkaTopicNavLoading) return
+  kafkaTopicNavLoading = true
+  try {
+    const data = await ws.request('browse', { engine: name.value, path: {} })
+    const nodes = (data?.nodes || []).filter((n: any) => n.kind === 'topic')
+    allTableNames.value = nodes.map((n: any) => String(n.name))
+    const stats: Record<string, { write_rate: number; end_offset: number }> = {}
+    for (const n of nodes) {
+      const m = n.meta || {}
+      stats[String(n.name)] = {
+        write_rate: Number(m.write_rate || 0),
+        end_offset: Number(m.end_offset || 0),
+      }
+    }
+    kafkaTopicNavStats.value = stats
+    const cur = currentTable.value
+    if (cur && stats[cur] && panel.value === 'table') {
+      kafkaTopicInfo.value = {
+        ...kafkaTopicInfo.value,
+        write_rate: stats[cur].write_rate,
+        end_offset: stats[cur].end_offset,
+      }
+    }
+  } catch (e: any) {
+    allTableNames.value = []
+    kafkaTopicNavStats.value = {}
+    if (!error.value) error.value = e.message
+  } finally {
+    kafkaTopicNavLoading = false
+  }
+}
+
+function selectExchange(exName: string) {
+  panel.value = 'exchange'
+  currentExchange.value = exName
+  currentTable.value = ''
+  currentMView.value = ''
+  currentSink.value = ''
+  currentGroup.value = ''
+  currentQueryId.value = null
+  creatingBind.value = false
+  stopRmqQueueRateTimer()
+  rmqExchangeTab.value = 'rates'
+  rmqExchangeRateAutoRefresh.value = true
+  rmqPublishForm.value = { routingKey: '', contentType: 'text/plain', payload: '' }
+  void loadRmqExchange().then(() => syncRmqExchangeRateTimer())
+}
+
+function startCreateExchange() {
+  stopRmqExchangeRateTimer()
+  exchangesExpanded.value = true
+  panel.value = 'create-exchange'
+  currentExchange.value = null
+  currentTable.value = ''
+  newExchangeName.value = ''
+  rmqExchangeForm.value = { type: 'direct', durable: true, autoDelete: false, internal: false }
+  error.value = ''
+}
+
+function cancelCreateExchange() {
+  stopRmqExchangeRateTimer()
+  panel.value = ''
+  currentExchange.value = null
+  newExchangeName.value = ''
+  error.value = ''
+}
+
+function saveCreateExchange() {
+  const ex = newExchangeName.value.trim()
+  if (!ex) {
+    ElMessage.warning('请填写 exchange 名')
+    return
+  }
+  if (ex.startsWith('amq.')) {
+    ElMessage.warning('不能使用 amq. 前缀（系统保留）')
+    return
+  }
+  if (allExchangeItems.value.some((item) => item.name === ex)) {
+    ElMessage.warning(`exchange 已存在：${ex}`)
+    return
+  }
+  confirmSQL.value = JSON.stringify(
+    {
+      op: 'create_exchange',
+      exchange: ex,
+      document: {
+        type: rmqExchangeForm.value.type,
+        durable: rmqExchangeForm.value.durable,
+        auto_delete: rmqExchangeForm.value.autoDelete,
+        internal: rmqExchangeForm.value.internal,
+      },
+    },
+    null,
+    2,
+  )
+  sqlAction.value = 'rmq-create-exchange'
+  sqlDialogVisible.value = true
+}
+
+function deleteCurrentExchange() {
+  if (currentExchange.value === null || !canDeleteExchange(currentExchange.value)) return
+  confirmSQL.value = JSON.stringify(
+    { op: 'delete_exchange', exchange: currentExchange.value },
+    null,
+    2,
+  )
+  sqlAction.value = 'rmq-delete-exchange'
+  sqlDialogVisible.value = true
+}
+
+async function loadRmqExchange(opts?: { silent?: boolean }) {
+  if (currentExchange.value === null) return
+  const silent = !!opts?.silent
+  if (!silent) {
+    running.value = true
+    error.value = ''
+  }
+  try {
+    const data = await ws.request('browse', {
+      engine: name.value,
+      path: { kind: 'exchange', exchange: currentExchange.value },
+    })
+    if (panel.value !== 'exchange') return
+    const nodes: any[] = data?.nodes || []
+    const info = nodes.find((n) => n.kind === 'exchange_info')
+    rmqExchangeInfo.value = { ...(info?.meta || {}), name: currentExchange.value }
+    rmqBindingRows.value = nodes
+      .filter((n) => n.kind === 'binding')
+      .map((n: any) => ({ ...(n.meta || {}) }))
+    // 同步左侧列表速率
+    const rate = Number(
+      rmqExchangeInfo.value.publish_in_rate ||
+        rmqExchangeInfo.value.publish_out_rate ||
+        rmqExchangeInfo.value.message_rate ||
+        0,
+    )
+    const idx = allExchangeItems.value.findIndex((x) => x.name === currentExchange.value)
+    if (idx >= 0) {
+      allExchangeItems.value[idx] = { ...allExchangeItems.value[idx], message_rate: rate }
+    }
+  } catch (e: any) {
+    if (!silent) {
+      error.value = e.message
+      rmqExchangeInfo.value = {}
+      rmqBindingRows.value = []
+    }
+  } finally {
+    if (!silent) running.value = false
+  }
+}
+
+async function loadRmqQueue(opts?: { silent?: boolean }) {
+  const queue = currentTable.value
+  if (!queue) return
+  const silent = !!opts?.silent
+  if (!silent) {
+    running.value = true
+    error.value = ''
+  }
+  try {
+    const data = await ws.request('browse', {
+      engine: name.value,
+      path: { queue },
+    })
+    if (currentTable.value !== queue) return
+    const nodes: any[] = data?.nodes || []
+    const info = nodes.find((n) => n.kind === 'queue_info')
+    rmqQueueInfo.value = { ...(info?.meta || {}), name: queue }
+    rmqBindingRows.value = nodes
+      .filter((n) => n.kind === 'binding')
+      .map((n: any) => ({ ...(n.meta || {}) }))
+    rmqQueueNavStats.value = {
+      ...rmqQueueNavStats.value,
+      [queue]: {
+        publish_rate: Number(rmqQueueInfo.value.publish_rate || 0),
+        messages: Number(rmqQueueInfo.value.messages || 0),
+      },
+    }
+    if (!silent && rmqQueueTab.value === 'data' && !rmqDataRows.value.length) {
+      void loadRmqData()
+    }
+  } catch (e: any) {
+    if (!silent) {
+      error.value = e.message
+      rmqQueueInfo.value = {}
+      rmqBindingRows.value = []
+    }
+  } finally {
+    if (!silent) running.value = false
+  }
+}
+
+function mapRmqDataRows(data: any) {
+  const cols: string[] = data?.columns || []
+  const idx = (name: string) => cols.indexOf(name)
+  return (data?.rows || []).map((r: any[]) => ({
+    exchange: String(r[idx('exchange')] ?? ''),
+    routing_key: String(r[idx('routing_key')] ?? ''),
+    body: String(r[idx('body')] ?? ''),
+    content_type: String(r[idx('content_type')] ?? ''),
+    redelivered: String(r[idx('redelivered')] ?? ''),
+  }))
+}
+
+async function loadRmqData() {
+  const queue = currentTable.value
+  if (!queue) return
+  rmqDataLoading.value = true
+  error.value = ''
+  try {
+    const data = await ws.request('query', {
+      engine: name.value,
+      payload: { queue, limit: 50 },
+    })
+    rmqDataRows.value = mapRmqDataRows(data)
+  } catch (e: any) {
+    rmqDataRows.value = []
+    error.value = e.message
+  } finally {
+    rmqDataLoading.value = false
+  }
+}
+
+async function consumeRmqData() {
+  const queue = currentTable.value
+  if (!queue) return
+  const queued = Math.max(0, Math.floor(Number(rmqQueueInfo.value?.messages || 0)))
+  const defaultN = queued > 0
+    ? Math.min(rmqConsumeLimitDefault.value, queued)
+    : rmqConsumeLimitDefault.value
+  let limit = defaultN
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `从 queue「${queue}」拉模式循环消费并 ACK（删除且不可恢复）。\n每批最多 1000，ACK 完再拉；超过队列消息数则消费至空即停。\n当前约 ${queued} 条，请输入要消费的条数（≥1）：`,
+      '消费并 ACK',
+      {
+        type: 'warning',
+        confirmButtonText: '确认消费',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+        inputValue: String(Math.max(1, defaultN)),
+        inputErrorMessage: '请输入 ≥1 的整数',
+        inputValidator: (v) => {
+          const n = Math.floor(Number(String(v || '').trim()))
+          if (!Number.isFinite(n) || n < 1) return '请输入 ≥1 的整数'
+          return true
+        },
+      },
+    )
+    limit = Math.floor(Number(String(value || '').trim()))
+    if (!Number.isFinite(limit) || limit < 1) limit = 1
+    rmqConsumeLimitDefault.value = limit
+  } catch {
+    return
+  }
+  rmqDataLoading.value = true
+  error.value = ''
+  try {
+    const data = await ws.request('query', {
+      engine: name.value,
+      payload: { queue, limit, command: 'ack' },
+    })
+    rmqDataRows.value = mapRmqDataRows(data)
+    const msgMatch = String(data?.message || '').match(/(\d+)/)
+    const acked = Number(data?.raw?.acked ?? msgMatch?.[1] ?? 0)
+    if (acked > 0) {
+      ElMessage.success(`已消费并 ACK ${acked} 条` + (acked < limit ? '（队列已空或不足）' : ''))
+    } else {
+      ElMessage.success('队列暂无消息')
+    }
+    void loadRmqQueue({ silent: true })
+    if (tablesExpanded.value) void loadRmqQueueList()
+  } catch (e: any) {
+    error.value = e.message
+    ElMessage.error(e.message || '消费失败')
+  } finally {
+    rmqDataLoading.value = false
+  }
+}
+
+function saveCreateQueue() {
+  if (panel.value !== 'create') {
+    ElMessage.info('queue 创建后属性不可在此修改，请删除重建')
+    return
+  }
+  const queue = newTableName.value.trim()
+  if (!queue) {
+    ElMessage.warning('请填写 queue 名')
+    return
+  }
+  if (allTableNames.value.includes(queue)) {
+    ElMessage.warning(`queue 已存在：${queue}`)
+    return
+  }
+  confirmSQL.value = JSON.stringify(
+    {
+      op: 'create_queue',
+      queue,
+      document: {
+        durable: rmqQueueForm.value.durable,
+        auto_delete: rmqQueueForm.value.autoDelete,
+        exclusive: rmqQueueForm.value.exclusive,
+      },
+    },
+    null,
+    2,
+  )
+  sqlAction.value = 'rmq-create-queue'
+  sqlDialogVisible.value = true
+}
+
+function purgeCurrentQueue() {
+  if (!currentTable.value) return
+  confirmSQL.value = JSON.stringify(
+    { op: 'purge_queue', queue: currentTable.value },
+    null,
+    2,
+  )
+  sqlAction.value = 'rmq-purge-queue'
+  sqlDialogVisible.value = true
+}
+
+function startBindFromExchange() {
+  creatingBind.value = true
+  bindForm.value = { destination: '', routingKey: '' }
+}
+
+function saveBindFromExchange() {
+  if (currentExchange.value === null) return
+  const destination = bindForm.value.destination.trim()
+  if (!destination) {
+    ElMessage.warning('请填写目标 queue')
+    return
+  }
+  confirmSQL.value = JSON.stringify(
+    {
+      op: 'bind',
+      exchange: currentExchange.value,
+      queue: destination,
+      document: {
+        source: currentExchange.value,
+        destination,
+        destination_type: 'queue',
+        routing_key: bindForm.value.routingKey,
+      },
+    },
+    null,
+    2,
+  )
+  sqlAction.value = 'rmq-bind'
+  sqlDialogVisible.value = true
+}
+
+function unbindRow(row: Record<string, any>) {
+  const source = String(row.source ?? '')
+  const destination = String(row.destination ?? '')
+  const destType = String(row.destination_type || 'queue')
+  const propsKey = String(row.properties_key || row.routing_key || '~')
+  confirmSQL.value = JSON.stringify(
+    {
+      op: 'unbind',
+      exchange: source,
+      queue: destination,
+      document: {
+        source,
+        destination,
+        destination_type: destType,
+        properties_key: propsKey,
+        routing_key: row.routing_key,
+      },
+    },
+    null,
+    2,
+  )
+  sqlAction.value = 'rmq-unbind'
+  sqlDialogVisible.value = true
+}
+
+function publishToExchange() {
+  if (currentExchange.value === null) return
+  confirmSQL.value = JSON.stringify(
+    {
+      op: 'publish',
+      exchange: currentExchange.value,
+      key: rmqPublishForm.value.routingKey,
+      body: rmqPublishForm.value.payload,
+      content_type: rmqPublishForm.value.contentType || 'text/plain',
+    },
+    null,
+    2,
+  )
+  sqlAction.value = 'rmq-publish'
+  sqlDialogVisible.value = true
+}
+
+function publishToQueue() {
+  if (!currentTable.value) return
+  confirmSQL.value = JSON.stringify(
+    {
+      op: 'publish',
+      exchange: '',
+      queue: currentTable.value,
+      key: currentTable.value,
+      body: rmqPublishForm.value.payload,
+      content_type: rmqPublishForm.value.contentType || 'text/plain',
+    },
+    null,
+    2,
+  )
+  sqlAction.value = 'rmq-publish'
+  sqlDialogVisible.value = true
+}
+
+async function executeRmqMutateSQL() {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(confirmSQL.value.trim())
+  } catch {
+    ElMessage.warning('不是合法 JSON')
+    return
+  }
+  const payloads: Array<Record<string, unknown>> = Array.isArray(parsed)
+    ? parsed.filter((p): p is Record<string, unknown> => !!p && typeof p === 'object' && !Array.isArray(p))
+    : parsed && typeof parsed === 'object'
+      ? [parsed as Record<string, unknown>]
+      : []
+  if (!payloads.length) {
+    ElMessage.warning('须为 JSON 对象或对象数组')
+    return
+  }
+  for (const p of payloads) {
+    if (!p.op) {
+      ElMessage.warning('每项须包含 op')
+      return
+    }
+  }
+  const action = sqlAction.value
+  const first = payloads[0]
+  const createdQueue =
+    action === 'rmq-create-queue' ? String(first.queue || newTableName.value.trim()) : ''
+  const createdExchange =
+    action === 'rmq-create-exchange' ? String(first.exchange || newExchangeName.value.trim()) : ''
+  const labels = payloads.map((p) => JSON.stringify(p))
+  running.value = true
+  error.value = ''
+  execBegin(labels)
+  try {
+    await execRunSteps((i, signal) =>
+      ws.request('mutate', { engine: name.value, payload: payloads[i] }, { signal }),
+    )
+    execEnd()
+    sqlDialogVisible.value = false
+    if (action === 'rmq-create-queue') {
+      ElMessage.success(`已创建 queue：${createdQueue}`)
+      await loadSQLTree()
+      tablesExpanded.value = true
+      if (createdQueue) selectTable(createdQueue)
+    } else if (action === 'rmq-delete-queue') {
+      ElMessage.success(`已删除 queue：${first.queue}`)
+      panel.value = ''
+      currentTable.value = ''
+      await loadSQLTree()
+      tablesExpanded.value = true
+    } else if (action === 'rmq-purge-queue') {
+      ElMessage.success(`已清空 queue：${first.queue}`)
+      rmqDataRows.value = []
+      await loadRmqQueue()
+    } else if (action === 'rmq-create-exchange') {
+      ElMessage.success(`已创建 exchange：${createdExchange}`)
+      await loadSQLTree()
+      exchangesExpanded.value = true
+      if (createdExchange) selectExchange(createdExchange)
+    } else if (action === 'rmq-delete-exchange') {
+      ElMessage.success(`已删除 exchange：${first.exchange}`)
+      panel.value = ''
+      currentExchange.value = null
+      await loadSQLTree()
+      exchangesExpanded.value = true
+    } else if (action === 'rmq-bind') {
+      ElMessage.success('绑定已创建')
+      creatingBind.value = false
+      if (panel.value === 'exchange') await loadRmqExchange()
+      else await loadRmqQueue()
+    } else if (action === 'rmq-unbind') {
+      ElMessage.success('已解绑')
+      if (panel.value === 'exchange') await loadRmqExchange()
+      else await loadRmqQueue()
+    } else if (action === 'rmq-publish') {
+      ElMessage.success('消息已发布')
+      if (panel.value === 'table' && caps.value.objectKind === 'queue') {
+        void loadRmqData()
+      }
+    } else {
+      ElMessage.success(`执行完成（耗时 ${fmtDuration(execElapsedMs.value)}）`)
+      await loadSQLTree()
+    }
+  } catch (e: any) {
+    if (sqlDialogVisible.value) {
+      execError.value = e?.message || String(e)
+    } else {
+      error.value = e.message
+      ElMessage.error(e.message)
+    }
+  } finally {
+    execEnd()
     running.value = false
   }
 }
@@ -8066,13 +9498,21 @@ watch(
     currentTable.value = ''
     currentMView.value = ''
     currentSink.value = ''
+    currentExchange.value = null
     currentGroup.value = ''
     currentQueryId.value = null
     newTableName.value = ''
     newMViewName.value = ''
     newSinkName.value = ''
+    newExchangeName.value = ''
     newGroupId.value = ''
     creatingGroup.value = false
+    creatingBind.value = false
+    stopRmqExchangeRateTimer()
+    stopRmqQueueRateTimer()
+    stopRmqExchangeNavTimer()
+    stopRmqQueueNavTimer()
+    stopKafkaTopicNavTimer()
     mviewForm.value = defaultMViewForm()
     mviewAsSQL.value = ''
     dorisTableForm.value = defaultDorisTableForm()
@@ -8083,20 +9523,34 @@ watch(
     rwSinkForm.value = defaultRWSinkForm()
     rwSinkAsSQL.value = ''
     createGroupForm.value = { topic: '', offset: 'earliest' }
+    rmqQueueForm.value = { durable: true, autoDelete: false, exclusive: false }
+    rmqExchangeForm.value = { type: 'direct', durable: true, autoDelete: false, internal: false }
+    rmqPublishForm.value = { routingKey: '', contentType: 'text/plain', payload: '' }
+    rmqExchangeRateAutoRefresh.value = true
+    rmqQueueRateAutoRefresh.value = true
+    rmqQueueNavStats.value = {}
+    kafkaTopicNavStats.value = {}
     tablesExpanded.value = false
     queriesExpanded.value = false
     mviewsExpanded.value = false
     sinksExpanded.value = false
+    exchangesExpanded.value = false
     tableKeyword.value = ''
     queryKeyword.value = ''
     mviewKeyword.value = ''
     sinkKeyword.value = ''
+    exchangeKeyword.value = ''
     allMViewNames.value = []
     allSinkNames.value = []
+    allExchangeItems.value = []
     mviewInfo.value = {}
     mviewCreateSQL.value = ''
     sinkInfo.value = {}
     sinkCreateSQL.value = ''
+    rmqExchangeInfo.value = {}
+    rmqQueueInfo.value = {}
+    rmqBindingRows.value = []
+    rmqDataRows.value = []
     kafkaTopicInfo.value = {}
     kafkaPartitionRows.value = []
     kafkaAllConfigRows.value = []
@@ -8135,6 +9589,11 @@ watch(
 
 onBeforeUnmount(() => {
   if (execTimer) clearInterval(execTimer)
+  stopRmqExchangeRateTimer()
+  stopRmqQueueRateTimer()
+  stopRmqExchangeNavTimer()
+  stopRmqQueueNavTimer()
+  stopKafkaTopicNavTimer()
   destroyColumnSortable()
   destroyIndexSortables()
 })
@@ -8199,6 +9658,10 @@ onBeforeUnmount(() => {
   border-radius: 4px;
   font-size: 13px;
   color: #606266;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .nav-table-item:hover {
   background: #ecf5ff;
@@ -8207,6 +9670,57 @@ onBeforeUnmount(() => {
 .nav-table-item.active {
   background: #409eff;
   color: #fff;
+}
+.nav-ex-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-ex-name.is-backlog {
+  color: #f56c6c;
+  font-weight: 600;
+}
+.nav-table-item.active .nav-ex-name.is-backlog {
+  color: #ffccc7;
+}
+.nav-ex-rate {
+  flex: 0 0 auto;
+  font-size: 12px;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+.rmq-rate-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  max-width: 780px;
+}
+.rmq-rate-card {
+  border: 1px solid #ebeef5;
+  border-radius: 8px;
+  padding: 14px 16px;
+  background: #fafafa;
+}
+.rmq-rate-card.primary {
+  background: #fdf6ec;
+  border-color: #f5dab1;
+}
+.rmq-rate-label {
+  color: #909399;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.rmq-rate-value {
+  font-size: 28px;
+  font-weight: 650;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.rmq-rate-sub {
+  margin-top: 6px;
+  color: #909399;
+  font-size: 12px;
 }
 .nav-empty {
   padding: 8px;
@@ -8524,11 +10038,6 @@ onBeforeUnmount(() => {
 }
 .kafka-extra-configs {
   margin-top: 10px;
-}
-.kafka-group-offsets {
-  font-size: 12px;
-  line-height: 1.45;
-  font-variant-numeric: tabular-nums;
 }
 .kafka-data-cell {
   display: inline-block;

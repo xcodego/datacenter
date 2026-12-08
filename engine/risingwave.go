@@ -40,7 +40,7 @@ func newRisingWave(name string, ds app.DataSource) (*risingwaveEngine, error) {
 	u := url.URL{
 		Scheme:   "postgres",
 		User:     url.UserPassword(ds.User, ds.Password),
-		Host:     fmt.Sprintf("%s:%d", ds.Host, ds.Port),
+		Host:     ds.Addr(),
 		Path:     "/" + ds.Database,
 		RawQuery: q.Encode(),
 	}

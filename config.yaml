@@ -10,187 +10,51 @@ port: 3206
 #     server_name: example.com     # SNI 可选
 
 engines:
-  # - name: tidb
-  #   type: mysql
-  #   host: 127.0.0.1
-  #   port: 4000
-  #   user: root
-  #   password: your_password
-  #   database: kgame
-  #   # tls:
-  #   #   enabled: true
-  #   #   insecure_skip_verify: true
-  #   #   ca_file: /path/ca.pem
-  #   #   cert_file: /path/client.pem
-  #   #   key_file: /path/client.key
-  #   #   server_name: example.com
+  - name: tidb
+    type: mysql
+    host: 127.0.0.1:4000
+    user: root
+    password: your_password
+    database: kgame
 
-  # - name: mysql
-  #   type: mysql
-  #   host: 127.0.0.1
-  #   port: 3306
-  #   user: root
-  #   password: your_password
-  #   database: kgame
-  #   # tls:
-  #   #   enabled: true
-  #   #   insecure_skip_verify: true
-  #   #   ca_file: /path/ca.pem
-  #   #   cert_file: /path/client.pem
-  #   #   key_file: /path/client.key
-  #   #   server_name: example.com
+  - name: mysql
+    type: mysql
+    host: 127.0.0.1:3306
+    user: root
+    password: your_password
+    database: kgame
 
-  # - name: redis
-  #   type: redis
-  #   host: 127.0.0.1
-  #   port: 6379
-  #   user: root
-  #   password: your_password
-  #   tls:
-  #     enabled: true
-  #     insecure_skip_verify: true
-  #     ca_file: /path/ca.pem
-  #     cert_file: /path/client.pem
-  #     key_file: /path/client.key
-  #     server_name: example.com
+  - name: redis
+    type: redis
+    host: 127.0.0.1:6379
+    password: your_password
 
-  # - name: redis_cluster
-  #   type: redis_cluster
-  #   host: 127.0.0.1
-  #   port: 7001
-  #   user: root
-  #   password: your_password
-  #   tls:
-  #     enabled: true
-  #     insecure_skip_verify: true
-  #     ca_file: /path/ca.pem
-  #     cert_file: /path/client.pem
-  #     key_file: /path/client.key
-  #     server_name: example.com
+  - name: redis_cluster
+    type: redis_cluster
+    host: 127.0.0.1:7001,127.0.0.1:7002,127.0.0.1:7003
+    password: your_password
 
-  # - name: elasticsearch
-  #   type: elasticsearch
-  #   host: 127.0.0.1
-  #   port: 9200
-  #   user: elastic
-  #   password: your_password
-  #   # tls:
-  #   #   enabled: true
-  #   #   insecure_skip_verify: true
-  #   #   ca_file: /path/ca.pem
-  #   #   cert_file: /path/client.pem
-  #   #   key_file: /path/client.key
-  #   #   server_name: example.com
+  - name: elasticsearch
+    type: elasticsearch
+    host: 127.0.0.1:9200
+    user: elastic
+    password: your_password
 
-  # - name: mongo
-  #   type: mongo
-  #   host: 127.0.0.1:27019
-  #   user: root
-  #   password: your_password
-  #   database: kgame
-  #   # tls:
-  #   #   enabled: true
-  #   #   insecure_skip_verify: true
-  #   #   ca_file: /path/ca.pem
-  #   #   cert_file: /path/client.pem
-  #   #   key_file: /path/client.key
-  #   #   server_name: example.com
-
-  # - name: mongo_shared
-  #   type: mongo_shared
-  #   host: 127.0.0.1:27027,127.0.0.1:27028
-  #   user: root
-  #   password: your_password
-  #   database: kgame
-  #   # tls:
-  #   #   enabled: true
-  #   #   insecure_skip_verify: true
-  #   #   ca_file: /path/ca.pem
-  #   #   cert_file: /path/client.pem
-  #   #   key_file: /path/client.key
-  #   #   server_name: example.com
-
-  # - name: rabbitmq
-  #   type: rabbitmq
-  #   host: 127.0.0.1:5672,127.0.0.1:5673,127.0.0.1:5674
-  #   user: root
-  #   password: your_password
-  #   # tls:
-  #   #   enabled: true
-  #   #   insecure_skip_verify: true
-  #   #   ca_file: /path/ca.pem
-  #   #   cert_file: /path/client.pem
-  #   #   key_file: /path/client.key
-  #   #   server_name: example.com
+  - name: rabbitmq
+    type: rabbitmq
+    host: 127.0.0.1:5672,127.0.0.1:5673,127.0.0.1:5674
+    user: root
+    password: your_password
 
   - name: kafka
     type: kafka
-    host: 127.0.0.1:9092,127.0.0.1:9094,127.0.0.1:9096
+    host: 127.0.0.1:9092,127.0.0.1:9093,127.0.0.1:9095
     user: root
     password: your_password
-    # tls:
-    #   enabled: true
-    #   insecure_skip_verify: true
-    #   ca_file: /path/ca.pem
-    #   cert_file: /path/client.pem
-    #   key_file: /path/client.key
-    #   server_name: example.com
 
-  # # - name: s3
-  # #   type: s3
-  # #   host: 127.0.0.1
-  # #   port: 9100
-  # #   user: root
-  # #   password: your_password
-  # #   region: us-east-1
-  # #   tls:
-  # #     enabled: true
-  # #     insecure_skip_verify: true
-  # #     ca_file: /path/ca.pem
-  # #     cert_file: /path/client.pem
-  # #     key_file: /path/client.key
-  # #     server_name: example.com
-  # - name: doris
-  #   type: doris
-  #   host: 127.0.0.1
-  #   port: 9030
-  #   user: root
-  #   password: your_password
-  #   database: kgame
-  #   # tls:
-  #   #   enabled: true
-  #   #   insecure_skip_verify: true
-  #   #   ca_file: /path/ca.pem
-  #   #   cert_file: /path/client.pem
-  #   #   key_file: /path/client.key
-  #   #   server_name: example.com
-
-  # - name: clickhouse
-  #   type: clickhouse
-  #   host: 127.0.0.1
-  #   port: 9000
-  #   user: root
-  #   password: your_password
-  #   database: kgame
-  #   # tls:
-  #   #   enabled: true
-  #   #   insecure_skip_verify: true
-  #   #   ca_file: /path/ca.pem
-  #   #   cert_file: /path/client.pem
-  #   #   key_file: /path/client.key
-  #   #   server_name: example.com
-
-  # - name: risingwave
-  #   type: risingwave
-  #   host: 127.0.0.1
-  #   port: 4566
-  #   user: root
-  #   password: your_password
-  #   database: kgame
-  #   # tls:
-  #   #   enabled: true
-  #   #   insecure_skip_verify: true
-  #   #   ca_file: /path/ca.pem
-  #   #   cert_file: /path/client.pem
-  #   #   key_file: /path/client.key
-  #   #   server_name: example.com
+  - name: risingwave
+    type: risingwave
+    host: 127.0.0.1:4566
+    user: root
+    password: your_password
+    database: kgame

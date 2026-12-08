@@ -25,7 +25,7 @@ func newClickHouse(name string, ds app.DataSource) (*clickhouseEngine, error) {
 		return nil, err
 	}
 	opts := &clickhouse.Options{
-		Addr: []string{fmt.Sprintf("%s:%d", ds.Host, ds.Port)},
+		Addr: ds.Addrs(),
 		Auth: clickhouse.Auth{
 			Database: ds.Database,
 			Username: ds.User,

@@ -16,6 +16,7 @@ type BrowsePath struct {
 	Bucket     string `json:"bucket,omitempty"`
 	Topic      string `json:"topic,omitempty"`
 	Queue      string `json:"queue,omitempty"`
+	Exchange   string `json:"exchange,omitempty"`
 	VHost      string `json:"vhost,omitempty"`
 	Key        string `json:"key,omitempty"`
 	GroupID    string `json:"group_id,omitempty"`
@@ -86,6 +87,7 @@ type MutateRequest struct {
 	Filter     json.RawMessage `json:"filter,omitempty"`
 	Topic       string          `json:"topic,omitempty"`
 	Queue       string          `json:"queue,omitempty"`
+	Exchange    string          `json:"exchange,omitempty"`
 	Bucket      string          `json:"bucket,omitempty"`
 	Body        string          `json:"body,omitempty"`
 	ContentType string          `json:"content_type,omitempty"`

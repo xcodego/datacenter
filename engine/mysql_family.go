@@ -36,8 +36,8 @@ func newMySQLFamily(name string, ds app.DataSource) (*mysqlFamily, error) {
 		}
 		q.Set("tls", cfgName)
 	}
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?%s",
-		ds.User, ds.Password, ds.Host, ds.Port, ds.Database, q.Encode())
+	dsn := fmt.Sprintf("%s:%s@tcp(%s)/%s?%s",
+		ds.User, ds.Password, ds.Addr(), ds.Database, q.Encode())
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
 		return nil, err

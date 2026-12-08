@@ -2,8 +2,12 @@ package engine
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"net"
 	"strings"
+	"sync"
+	"time"
 
 	"datacenter/app"
 
@@ -19,23 +23,22 @@ type redisEngine struct {
 }
 
 func newRedis(name string, ds app.DataSource, cluster bool) (*redisEngine, error) {
-	addr := ds.Host
-	if ds.Port > 0 && !strings.Contains(addr, ":") {
-		addr = fmt.Sprintf("%s:%d", ds.Host, ds.Port)
-	}
+	addrs := ds.Addrs()
 	tlsCfg, err := ds.BuildTLSConfig()
 	if err != nil {
 		return nil, err
 	}
 	var client redis.UniversalClient
 	if cluster {
-		client = redis.NewClusterClient(&redis.ClusterOptions{
-			Addrs:     []string{addr},
-			Username:  ds.User,
-			Password:  ds.Password,
-			TLSConfig: tlsCfg,
-		})
+		client, err = newRedisClusterClient(addrs, ds.User, ds.Password, tlsCfg)
+		if err != nil {
+			return nil, err
+		}
 	} else {
+		addr := ""
+		if len(addrs) > 0 {
+			addr = addrs[0]
+		}
 		client = redis.NewClient(&redis.Options{
 			Addr:      addr,
 			Username:  ds.User,
@@ -45,6 +48,201 @@ func newRedis(name string, ds app.DataSource, cluster bool) (*redisEngine, error
 	}
 	_ = name
 	return &redisEngine{name: name, ds: ds, client: client, cluster: cluster, info: ds.MaskedInfo()}, nil
+}
+
+// newRedisClusterClient builds a cluster client that remaps advertised node
+// addresses (Docker hostname / internal IP / :0 noaddr) back to the configured
+// seed host:ports. Redis-in-Docker often announces unreachable endpoints.
+func newRedisClusterClient(seeds []string, user, password string, tlsCfg *tls.Config) (*redis.ClusterClient, error) {
+	if len(seeds) == 0 {
+		return nil, fmt.Errorf("no redis cluster addrs")
+	}
+	mapper := &redisClusterAddrMap{seeds: append([]string(nil), seeds...)}
+	if err := mapper.refresh(user, password, tlsCfg); err != nil {
+		return nil, err
+	}
+	opt := &redis.ClusterOptions{
+		Addrs:     seeds,
+		Username:  user,
+		Password:  password,
+		TLSConfig: tlsCfg,
+		Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			mapped := mapper.mapAddr(addr)
+			var d net.Dialer
+			d.Timeout = 5 * time.Second
+			return d.DialContext(ctx, network, mapped)
+		},
+		ClusterSlots: func(ctx context.Context) ([]redis.ClusterSlot, error) {
+			if err := mapper.refresh(user, password, tlsCfg); err != nil {
+				return nil, err
+			}
+			return mapper.slots(ctx, user, password, tlsCfg)
+		},
+	}
+	return redis.NewClusterClient(opt), nil
+}
+
+type redisClusterAddrMap struct {
+	mu       sync.RWMutex
+	seeds    []string
+	byID     map[string]string // node id -> seed addr
+	byAdvert map[string]string // advertised addr/host -> seed addr
+}
+
+func (m *redisClusterAddrMap) refresh(user, password string, tlsCfg *tls.Config) error {
+	byID := map[string]string{}
+	byAdvert := map[string]string{}
+	var last error
+	ok := 0
+	for _, seed := range m.seeds {
+		cli := redis.NewClient(&redis.Options{
+			Addr:      seed,
+			Username:  user,
+			Password:  password,
+			TLSConfig: tlsCfg,
+		})
+		nodes, err := cli.ClusterNodes(context.Background()).Result()
+		_ = cli.Close()
+		if err != nil {
+			last = err
+			continue
+		}
+		for _, line := range strings.Split(nodes, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			parts := strings.Fields(line)
+			if len(parts) < 3 {
+				continue
+			}
+			id, endpoint, flags := parts[0], parts[1], parts[2]
+			if !strings.Contains(flags, "myself") {
+				continue
+			}
+			byID[id] = seed
+			// endpoint: ip:port@busport[,hostname[,...]]  or  :0@0,hostname
+			hostPart := endpoint
+			if i := strings.IndexByte(hostPart, '@'); i >= 0 {
+				hostPart = hostPart[:i]
+			}
+			hostname := ""
+			if i := strings.IndexByte(endpoint, ','); i >= 0 {
+				rest := endpoint[i+1:]
+				hostname = strings.Split(rest, ",")[0]
+			}
+			if hostname != "" {
+				byAdvert[hostname] = seed
+				byAdvert[hostname+":0"] = seed
+				if hp := hostPortOnly(hostPart); hp != "" && !strings.HasPrefix(hp, ":") {
+					// also map hostname with announced port
+					if _, p, err := net.SplitHostPort(hp); err == nil {
+						byAdvert[net.JoinHostPort(hostname, p)] = seed
+					}
+				}
+			}
+			if hp := hostPortOnly(hostPart); hp != "" {
+				byAdvert[hp] = seed
+				if h, _, err := net.SplitHostPort(hp); err == nil && h != "" {
+					byAdvert[h] = seed
+					byAdvert[net.JoinHostPort(h, "0")] = seed
+				}
+			}
+			ok++
+		}
+	}
+	if ok == 0 {
+		if last != nil {
+			return fmt.Errorf("redis cluster topology discover failed: %w", last)
+		}
+		return fmt.Errorf("redis cluster topology discover failed: no myself nodes")
+	}
+	m.mu.Lock()
+	m.byID = byID
+	m.byAdvert = byAdvert
+	m.mu.Unlock()
+	return nil
+}
+
+func hostPortOnly(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || s == ":0" {
+		return s
+	}
+	return s
+}
+
+func (m *redisClusterAddrMap) mapAddr(addr string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if mapped, ok := m.byAdvert[addr]; ok {
+		return mapped
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err == nil {
+		if mapped, ok := m.byAdvert[net.JoinHostPort(host, port)]; ok {
+			return mapped
+		}
+		if mapped, ok := m.byAdvert[host]; ok {
+			return mapped
+		}
+		if port == "0" || port == "" {
+			if mapped, ok := m.byAdvert[host]; ok {
+				return mapped
+			}
+			if mapped, ok := m.byAdvert[host+":0"]; ok {
+				return mapped
+			}
+		}
+	} else if mapped, ok := m.byAdvert[addr]; ok {
+		return mapped
+	}
+	return addr
+}
+
+func (m *redisClusterAddrMap) slots(ctx context.Context, user, password string, tlsCfg *tls.Config) ([]redis.ClusterSlot, error) {
+	m.mu.RLock()
+	byID := make(map[string]string, len(m.byID))
+	for k, v := range m.byID {
+		byID[k] = v
+	}
+	seeds := append([]string(nil), m.seeds...)
+	m.mu.RUnlock()
+
+	var last error
+	for _, seed := range seeds {
+		cli := redis.NewClient(&redis.Options{
+			Addr:      seed,
+			Username:  user,
+			Password:  password,
+			TLSConfig: tlsCfg,
+		})
+		raw, err := cli.ClusterSlots(ctx).Result()
+		_ = cli.Close()
+		if err != nil {
+			last = err
+			continue
+		}
+		out := make([]redis.ClusterSlot, 0, len(raw))
+		for _, slot := range raw {
+			nodes := make([]redis.ClusterNode, 0, len(slot.Nodes))
+			for _, n := range slot.Nodes {
+				addr := n.Addr
+				if mapped, ok := byID[n.ID]; ok && mapped != "" {
+					addr = mapped
+				} else {
+					addr = m.mapAddr(n.Addr)
+				}
+				nodes = append(nodes, redis.ClusterNode{ID: n.ID, Addr: addr})
+			}
+			out = append(out, redis.ClusterSlot{Start: slot.Start, End: slot.End, Nodes: nodes})
+		}
+		return out, nil
+	}
+	if last != nil {
+		return nil, last
+	}
+	return nil, fmt.Errorf("cluster slots unavailable")
 }
 
 func (e *redisEngine) Name() string         { return e.name }

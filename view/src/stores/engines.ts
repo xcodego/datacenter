@@ -14,9 +14,11 @@ export type EngineCaps = {
   workbench: boolean
   /** 左侧对象列表（tables/collections/indexes）；false 时仅 queries */
   objects: boolean
+  /** 左侧 saved queries 导航；Kafka 等不需要 */
+  queries: boolean
   /** 左侧对象名 */
-  objectLabel: 'tables' | 'collections' | 'indexes' | 'topics'
-  objectKind: 'table' | 'collection' | 'index' | 'topic'
+  objectLabel: 'tables' | 'collections' | 'indexes' | 'topics' | 'queues'
+  objectKind: 'table' | 'collection' | 'index' | 'topic' | 'queue'
   /** 可查看/编辑表结构 */
   schemaEdit: boolean
   /** 可编辑索引（MySQL/TiDB） */
@@ -27,12 +29,14 @@ export type EngineCaps = {
   mviews: boolean
   /** RisingWave sink 导航 */
   sinks: boolean
+  /** RabbitMQ exchange 导航 */
+  exchanges: boolean
   /** Kafka consumer group 导航 */
   consumerGroups: boolean
   /** 标识符引用风格 */
   quoteStyle: 'mysql' | 'pg' | 'none'
   /** 查询语言 */
-  queryLang: 'sql' | 'mongo-js' | 'es-dsl' | 'redis' | 'kafka'
+  queryLang: 'sql' | 'mongo-js' | 'es-dsl' | 'redis' | 'kafka' | 'rabbitmq'
   /** SELECT 必须 LIMIT */
   requireLimit: boolean
   /** UPDATE/DELETE 必须 WHERE */
@@ -55,6 +59,7 @@ export function getEngineCaps(type?: string): EngineCaps {
       return {
         workbench: true,
         objects: true,
+        queries: true,
         objectLabel: 'tables',
         objectKind: 'table',
         schemaEdit: true,
@@ -62,6 +67,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: true,
         mviews: false,
         sinks: false,
+        exchanges: false,
         consumerGroups: false,
         quoteStyle: 'mysql',
         queryLang: 'sql',
@@ -73,6 +79,7 @@ export function getEngineCaps(type?: string): EngineCaps {
       return {
         workbench: true,
         objects: true,
+        queries: true,
         objectLabel: 'tables',
         objectKind: 'table',
         schemaEdit: true,
@@ -80,6 +87,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: true,
         mviews: true,
         sinks: false,
+        exchanges: false,
         consumerGroups: false,
         quoteStyle: 'mysql',
         queryLang: 'sql',
@@ -91,6 +99,7 @@ export function getEngineCaps(type?: string): EngineCaps {
       return {
         workbench: true,
         objects: true,
+        queries: true,
         objectLabel: 'tables',
         objectKind: 'table',
         schemaEdit: false, // 已有表结构只读；新建表走 create 向导
@@ -98,6 +107,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: true,
         mviews: true, // MATERIALIZED VIEW（TO 目标表 / 自带 ENGINE）
         sinks: false,
+        exchanges: false,
         consumerGroups: false,
         quoteStyle: 'mysql',
         queryLang: 'sql',
@@ -109,6 +119,7 @@ export function getEngineCaps(type?: string): EngineCaps {
       return {
         workbench: true,
         objects: true,
+        queries: true,
         objectLabel: 'tables',
         objectKind: 'table',
         schemaEdit: false, // 已有表结构只读；新建表走 create 向导
@@ -116,6 +127,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: true,
         mviews: true,
         sinks: true,
+        exchanges: false,
         consumerGroups: false,
         quoteStyle: 'pg',
         queryLang: 'sql',
@@ -128,6 +140,7 @@ export function getEngineCaps(type?: string): EngineCaps {
       return {
         workbench: true,
         objects: true,
+        queries: true,
         objectLabel: 'collections',
         objectKind: 'collection',
         schemaEdit: false,
@@ -135,6 +148,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: false,
         mviews: false,
         sinks: false,
+        exchanges: false,
         consumerGroups: false,
         quoteStyle: 'none',
         queryLang: 'mongo-js',
@@ -146,6 +160,7 @@ export function getEngineCaps(type?: string): EngineCaps {
       return {
         workbench: true,
         objects: true,
+        queries: true,
         objectLabel: 'indexes',
         objectKind: 'index',
         schemaEdit: true,
@@ -153,6 +168,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: true,
         mviews: false,
         sinks: false,
+        exchanges: false,
         consumerGroups: false,
         quoteStyle: 'none',
         queryLang: 'es-dsl',
@@ -165,6 +181,7 @@ export function getEngineCaps(type?: string): EngineCaps {
       return {
         workbench: true,
         objects: false,
+        queries: true,
         objectLabel: 'tables',
         objectKind: 'table',
         schemaEdit: false,
@@ -172,6 +189,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: false,
         mviews: false,
         sinks: false,
+        exchanges: false,
         consumerGroups: false,
         quoteStyle: 'none',
         queryLang: 'redis',
@@ -183,6 +201,7 @@ export function getEngineCaps(type?: string): EngineCaps {
       return {
         workbench: true,
         objects: true,
+        queries: false,
         objectLabel: 'topics',
         objectKind: 'topic',
         schemaEdit: true,
@@ -190,9 +209,30 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: true,
         mviews: false,
         sinks: false,
+        exchanges: false,
         consumerGroups: false,
         quoteStyle: 'none',
         queryLang: 'kafka',
+        requireLimit: false,
+        requireWhere: false,
+        sqlDialect: 'mysql',
+      }
+    case 'rabbitmq':
+      return {
+        workbench: true,
+        objects: true,
+        queries: false,
+        objectLabel: 'queues',
+        objectKind: 'queue',
+        schemaEdit: false,
+        indexEdit: false,
+        createTable: true,
+        mviews: false,
+        sinks: false,
+        exchanges: true,
+        consumerGroups: false,
+        quoteStyle: 'none',
+        queryLang: 'rabbitmq',
         requireLimit: false,
         requireWhere: false,
         sqlDialect: 'mysql',
@@ -201,6 +241,7 @@ export function getEngineCaps(type?: string): EngineCaps {
       return {
         workbench: false,
         objects: false,
+        queries: true,
         objectLabel: 'tables',
         objectKind: 'table',
         schemaEdit: false,
@@ -208,6 +249,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         createTable: false,
         mviews: false,
         sinks: false,
+        exchanges: false,
         consumerGroups: false,
         quoteStyle: 'mysql',
         queryLang: 'sql',

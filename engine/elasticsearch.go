@@ -23,13 +23,13 @@ type esEngine struct {
 }
 
 func newElasticsearch(name string, ds app.DataSource) (*esEngine, error) {
-	addr := ds.Host
+	addr := ds.Addr()
 	scheme := "http"
 	if ds.TLSEnabled() {
 		scheme = "https"
 	}
-	if ds.Port > 0 && !strings.Contains(addr, "://") {
-		addr = fmt.Sprintf("%s://%s:%d", scheme, ds.Host, ds.Port)
+	if !strings.Contains(addr, "://") {
+		addr = fmt.Sprintf("%s://%s", scheme, addr)
 	} else if ds.TLSEnabled() && strings.HasPrefix(addr, "http://") {
 		addr = "https://" + strings.TrimPrefix(addr, "http://")
 	}

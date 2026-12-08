@@ -1,18 +1,49 @@
 package app
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // DataSource holds connection settings for one configured engine.
 type DataSource struct {
 	Name     string      `yaml:"name"`
 	Type     string      `yaml:"type"`
-	Host     string      `yaml:"host"`
-	Port     int         `yaml:"port"`
+	Host     string      `yaml:"host"` // host, host:port, or comma-separated host:port list
+	Port     int         `yaml:"port"` // optional; used only when Host has no port
 	User     string      `yaml:"user"`
 	Password string      `yaml:"password"`
 	Database string      `yaml:"database"`
 	Region   string      `yaml:"region"`
 	TLS      TLSSettings `yaml:"tls"`
+}
+
+// Addr returns the first host:port. Host may already include a port
+// (e.g. "192.168.0.30:4000"); otherwise Port is appended when set.
+func (d DataSource) Addr() string {
+	addrs := d.Addrs()
+	if len(addrs) == 0 {
+		return ""
+	}
+	return addrs[0]
+}
+
+// Addrs returns all host:port endpoints. Host may be comma-separated
+// (e.g. "a:7001,b:7002"). Segments without a port use Port when set.
+func (d DataSource) Addrs() []string {
+	parts := strings.Split(d.Host, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if d.Port > 0 && !strings.Contains(p, ":") {
+			p = fmt.Sprintf("%s:%d", p, d.Port)
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // Config is the root config.yaml structure.

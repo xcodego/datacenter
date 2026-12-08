@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"datacenter/app"
@@ -18,6 +19,12 @@ import (
 	"github.com/segmentio/kafka-go/sasl/plain"
 )
 
+type kafkaOffsetSample struct {
+	at     time.Time
+	offset int64
+	rate   float64
+}
+
 type kafkaEngine struct {
 	name    string
 	ds      app.DataSource
@@ -26,10 +33,13 @@ type kafkaEngine struct {
 	tls     *tls.Config
 	sasl    sasl.Mechanism
 	info    map[string]any
+
+	rateMu   sync.Mutex
+	ratePrev map[string]kafkaOffsetSample
 }
 
 func newKafka(name string, ds app.DataSource) (*kafkaEngine, error) {
-	brokers := splitHosts(ds.Host)
+	brokers := ds.Addrs()
 	tlsCfg, err := ds.BuildTLSConfig()
 	if err != nil {
 		return nil, err
@@ -47,6 +57,7 @@ func newKafka(name string, ds app.DataSource) (*kafkaEngine, error) {
 	_ = name
 	return &kafkaEngine{
 		name: name, ds: ds, brokers: brokers, dialer: dialer, tls: tlsCfg, sasl: mech, info: ds.MaskedInfo(),
+		ratePrev: map[string]kafkaOffsetSample{},
 	}, nil
 }
 
@@ -136,7 +147,7 @@ func (e *kafkaEngine) browseTopics(ctx context.Context) (*BrowseResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	nodes := make([]BrowseNode, 0, len(meta.Topics))
+	topics := make([]kafka.Topic, 0, len(meta.Topics))
 	for _, t := range meta.Topics {
 		if t.Error != nil {
 			continue
@@ -145,6 +156,45 @@ func (e *kafkaEngine) browseTopics(ctx context.Context) (*BrowseResult, error) {
 		if strings.HasPrefix(t.Name, "__") || t.Internal {
 			continue
 		}
+		topics = append(topics, t)
+	}
+
+	offsetTopics := make(map[string][]kafka.OffsetRequest, len(topics))
+	for _, t := range topics {
+		reqs := make([]kafka.OffsetRequest, 0, len(t.Partitions))
+		for _, p := range t.Partitions {
+			reqs = append(reqs, kafka.LastOffsetOf(p.ID))
+		}
+		if len(reqs) > 0 {
+			offsetTopics[t.Name] = reqs
+		}
+	}
+
+	endOffsets := make(map[string]int64, len(topics))
+	for _, t := range topics {
+		endOffsets[t.Name] = 0
+	}
+	if len(offsetTopics) > 0 {
+		loff, err := cli.ListOffsets(ctx, &kafka.ListOffsetsRequest{
+			Addr:   e.addr(),
+			Topics: offsetTopics,
+		})
+		if err == nil {
+			for topic, pos := range loff.Topics {
+				var sum int64
+				for _, po := range pos {
+					if po.LastOffset > 0 {
+						sum += po.LastOffset
+					}
+				}
+				endOffsets[topic] = sum
+			}
+		}
+	}
+	rates := e.updateTopicWriteRates(time.Now(), endOffsets, true)
+
+	nodes := make([]BrowseNode, 0, len(topics))
+	for _, t := range topics {
 		nodes = append(nodes, BrowseNode{
 			ID:   t.Name,
 			Name: t.Name,
@@ -153,11 +203,49 @@ func (e *kafkaEngine) browseTopics(ctx context.Context) (*BrowseResult, error) {
 			Meta: map[string]any{
 				"partitions": len(t.Partitions),
 				"internal":   t.Internal,
+				"end_offset": endOffsets[t.Name],
+				"write_rate": rates[t.Name],
 			},
 		})
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
 	return &BrowseResult{Nodes: nodes}, nil
+}
+
+// updateTopicWriteRates 用相邻两次 end_offset 采样估算写入速度（msg/s）。
+// pruneMissing 仅在全量 topic 列表时开启，避免单 topic 详情刷新清掉其它采样。
+func (e *kafkaEngine) updateTopicWriteRates(now time.Time, endOffsets map[string]int64, pruneMissing bool) map[string]float64 {
+	e.rateMu.Lock()
+	defer e.rateMu.Unlock()
+	if e.ratePrev == nil {
+		e.ratePrev = map[string]kafkaOffsetSample{}
+	}
+	rates := make(map[string]float64, len(endOffsets))
+	for topic, off := range endOffsets {
+		rate := 0.0
+		if prev, ok := e.ratePrev[topic]; ok {
+			dt := now.Sub(prev.at).Seconds()
+			if dt < 0.5 {
+				// 间隔过短（列表/详情并发刷新）：沿用上次速率，不推进采样点
+				rates[topic] = prev.rate
+				continue
+			}
+			delta := float64(off - prev.offset)
+			if delta > 0 {
+				rate = delta / dt
+			}
+		}
+		rates[topic] = rate
+		e.ratePrev[topic] = kafkaOffsetSample{at: now, offset: off, rate: rate}
+	}
+	if pruneMissing {
+		for topic := range e.ratePrev {
+			if _, ok := endOffsets[topic]; !ok {
+				delete(e.ratePrev, topic)
+			}
+		}
+	}
+	return rates
 }
 
 func (e *kafkaEngine) browseTopic(ctx context.Context, topic string) (*BrowseResult, error) {
@@ -238,6 +326,14 @@ func (e *kafkaEngine) browseTopic(ctx context.Context, topic string) (*BrowseRes
 		})
 	}
 
+	var endOffset int64
+	for _, p := range parts {
+		if lo, ok := p["last_offset"].(int64); ok && lo > 0 {
+			endOffset += lo
+		}
+	}
+	writeRate := e.updateTopicWriteRates(time.Now(), map[string]int64{topic: endOffset}, false)[topic]
+
 	configNodes := []BrowseNode{}
 	cfgResp, err := cli.DescribeConfigs(ctx, &kafka.DescribeConfigsRequest{
 		Addr: e.addr(),
@@ -280,10 +376,12 @@ func (e *kafkaEngine) browseTopic(ctx context.Context, topic string) (*BrowseRes
 		Kind: "topic_info",
 		Leaf: true,
 		Meta: map[string]any{
-			"topic":      topic,
-			"partitions": len(t.Partitions),
-			"internal":   t.Internal,
+			"topic":             topic,
+			"partitions":        len(t.Partitions),
+			"internal":          t.Internal,
 			"partition_details": parts,
+			"end_offset":        endOffset,
+			"write_rate":        writeRate,
 		},
 	}
 	nodes := make([]BrowseNode, 0, 1+len(partNodes)+len(configNodes))
@@ -1230,14 +1328,3 @@ func configSourceName(src int8) string {
 	}
 }
 
-func splitHosts(host string) []string {
-	parts := strings.Split(host, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
