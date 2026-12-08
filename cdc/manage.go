@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"datacenter/app"
 	"datacenter/engine"
@@ -12,10 +13,14 @@ import (
 	"go.uber.org/zap"
 )
 
-var mysqlSrcTypes = map[string]struct{}{
-	"mysql": {},
-	"tidb":  {},
-}
+var (
+	mysqlSrcTypes = map[string]struct{}{
+		"mysql": {},
+		"tidb":  {},
+	}
+	// createMu serializes all CDC management mutations (create/import/pause/resume/drop).
+	createMu sync.Mutex
+)
 
 // Item is one CDC row for the management UI.
 type Item struct {
@@ -137,6 +142,12 @@ func requireRegistry() (*engine.Registry, error) {
 
 // CreateMySQL creates a MySQL/TiDB binlog CDC task.
 func CreateMySQL(ctx context.Context, req CreateMySQLRequest) error {
+	createMu.Lock()
+	defer createMu.Unlock()
+	return createMySQL(ctx, req)
+}
+
+func createMySQL(ctx context.Context, req CreateMySQLRequest) error {
 	r, err := requireRegistry()
 	if err != nil {
 		return err
@@ -213,6 +224,12 @@ func CreateMySQL(ctx context.Context, req CreateMySQLRequest) error {
 
 // CreateTiDB creates a TiDB Canal-JSON normalization CDC task.
 func CreateTiDB(ctx context.Context, req CreateTiDBRequest) error {
+	createMu.Lock()
+	defer createMu.Unlock()
+	return createTiDB(ctx, req)
+}
+
+func createTiDB(ctx context.Context, req CreateTiDBRequest) error {
 	r, err := requireRegistry()
 	if err != nil {
 		return err
@@ -307,8 +324,14 @@ func CreateTiDB(ctx context.Context, req CreateTiDBRequest) error {
 	return nil
 }
 
-// Pause stops a CDC worker and marks it paused.
+// Pause 拆掉 CDC worker（任务退出），仅把元数据标为 paused。
 func Pause(ctx context.Context, name string) error {
+	createMu.Lock()
+	defer createMu.Unlock()
+	return pause(ctx, name)
+}
+
+func pause(ctx context.Context, name string) error {
 	name = strings.ToLower(strings.TrimSpace(name))
 	cfg, err := app.GetCDC(ctx, name)
 	if errors.Is(err, app.ErrCDCNotFound) {
@@ -326,6 +349,12 @@ func Pause(ctx context.Context, name string) error {
 
 // Resume marks a CDC running and starts its worker.
 func Resume(ctx context.Context, name string) error {
+	createMu.Lock()
+	defer createMu.Unlock()
+	return resume(ctx, name)
+}
+
+func resume(ctx context.Context, name string) error {
 	name = strings.ToLower(strings.TrimSpace(name))
 	cfg, err := app.GetCDC(ctx, name)
 	if errors.Is(err, app.ErrCDCNotFound) {
@@ -354,6 +383,12 @@ func Resume(ctx context.Context, name string) error {
 // Drop stops and deletes a CDC task.
 // deleteGroup 仅对 TiDB CDC 有效：true 时同时删除源 Kafka 消费组 cdc.<name>。
 func Drop(ctx context.Context, name string, deleteGroup bool) error {
+	createMu.Lock()
+	defer createMu.Unlock()
+	return drop(ctx, name, deleteGroup)
+}
+
+func drop(ctx context.Context, name string, deleteGroup bool) error {
 	name = strings.ToLower(strings.TrimSpace(name))
 	cfg, err := app.GetCDC(ctx, name)
 	if errors.Is(err, app.ErrCDCNotFound) {
@@ -462,43 +497,57 @@ func Export(ctx context.Context) (ExportBundle, error) {
 }
 
 // Import creates CDC tasks from an export bundle.
-// Existing names are skipped unless overwrite is true (then drop + recreate).
-func Import(ctx context.Context, bundle ExportBundle, overwrite bool) ([]ImportResult, error) {
+// Same names are not allowed: any conflict (existing or duplicates in the bundle)
+// aborts the whole import before creating anything.
+func Import(ctx context.Context, bundle ExportBundle) ([]ImportResult, error) {
+	createMu.Lock()
+	defer createMu.Unlock()
+
 	if bundle.Version != 0 && bundle.Version != 1 {
 		return nil, fmt.Errorf("unsupported export version %d", bundle.Version)
 	}
 	if len(bundle.CDCs) == 0 {
 		return nil, fmt.Errorf("cdcs empty")
 	}
+
+	names := make([]string, 0, len(bundle.CDCs))
+	seen := make(map[string]struct{}, len(bundle.CDCs))
+	var dupInBundle []string
+	for _, item := range bundle.CDCs {
+		name := strings.ToLower(strings.TrimSpace(item.Name))
+		if name == "" {
+			return nil, fmt.Errorf("name required")
+		}
+		if _, ok := seen[name]; ok {
+			dupInBundle = appendUnique(dupInBundle, name)
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	if len(dupInBundle) > 0 {
+		return nil, fmt.Errorf("导入内容中有重复名称：%s", strings.Join(dupInBundle, ", "))
+	}
+
+	var conflicts []string
+	for _, name := range names {
+		_, err := app.GetCDC(ctx, name)
+		if err == nil {
+			conflicts = append(conflicts, name)
+			continue
+		}
+		if !errors.Is(err, app.ErrCDCNotFound) {
+			return nil, err
+		}
+	}
+	if len(conflicts) > 0 {
+		return nil, fmt.Errorf("存在同名任务，已取消导入：%s", strings.Join(conflicts, ", "))
+	}
+
 	results := make([]ImportResult, 0, len(bundle.CDCs))
 	for _, item := range bundle.CDCs {
 		name := strings.ToLower(strings.TrimSpace(item.Name))
 		res := ImportResult{Name: name}
-		if name == "" {
-			res.Error = "name required"
-			results = append(results, res)
-			continue
-		}
-		_, err := app.GetCDC(ctx, name)
-		exists := err == nil
-		if err != nil && !errors.Is(err, app.ErrCDCNotFound) {
-			res.Error = err.Error()
-			results = append(results, res)
-			continue
-		}
-		if exists {
-			if !overwrite {
-				res.OK = true
-				res.Skipped = true
-				results = append(results, res)
-				continue
-			}
-			if err := Drop(ctx, name, true); err != nil {
-				res.Error = "overwrite drop: " + err.Error()
-				results = append(results, res)
-				continue
-			}
-		}
 
 		kind := strings.ToLower(strings.TrimSpace(item.Kind))
 		if kind == "" {
@@ -511,7 +560,7 @@ func Import(ctx context.Context, bundle ExportBundle, overwrite bool) ([]ImportR
 		var createErr error
 		switch kind {
 		case "mysql":
-			createErr = CreateMySQL(ctx, CreateMySQLRequest{
+			createErr = createMySQL(ctx, CreateMySQLRequest{
 				Name:             name,
 				SrcEngine:        item.SrcEngine,
 				DstEngine:        item.DstEngine,
@@ -523,7 +572,7 @@ func Import(ctx context.Context, bundle ExportBundle, overwrite bool) ([]ImportR
 				RetentionBytes:   item.RetentionBytes,
 			})
 		case "tidb":
-			createErr = CreateTiDB(ctx, CreateTiDBRequest{
+			createErr = createTiDB(ctx, CreateTiDBRequest{
 				Name:             name,
 				SrcEngine:        item.SrcEngine,
 				SrcTopic:         item.SrcTopic,
@@ -546,7 +595,7 @@ func Import(ctx context.Context, bundle ExportBundle, overwrite bool) ([]ImportR
 		}
 		wantPaused := strings.EqualFold(strings.TrimSpace(item.Status), app.CDCStatusPaused)
 		if wantPaused {
-			if err := Pause(ctx, name); err != nil {
+			if err := pause(ctx, name); err != nil {
 				res.Error = "created but pause failed: " + err.Error()
 				results = append(results, res)
 				continue
@@ -556,6 +605,15 @@ func Import(ctx context.Context, bundle ExportBundle, overwrite bool) ([]ImportR
 		results = append(results, res)
 	}
 	return results, nil
+}
+
+func appendUnique(list []string, v string) []string {
+	for _, x := range list {
+		if x == v {
+			return list
+		}
+	}
+	return append(list, v)
 }
 
 func firstNonEmpty(vals ...string) string {

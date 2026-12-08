@@ -72,7 +72,9 @@ func runMySQLCDC(ctx context.Context, stopping <-chan struct{}, cfg app.CDCConfi
 	colCache := map[string][]string{}
 	curFile := pos.Name
 	var lastSave time.Time
-	var lastPos mysql.Position
+	// writtenPos：已成功写出（或无可写事件已安全跳过）的点位；未写出缓冲对应点位可丢，靠重启从 writtenPos 重放。
+	var writtenPos mysql.Position
+	var pendingPos mysql.Position // 当前 outBuf 覆盖到的最高点位
 	var (
 		outBuf       []kafka.Message
 		pendingSince time.Time
@@ -80,10 +82,10 @@ func runMySQLCDC(ctx context.Context, stopping <-chan struct{}, cfg app.CDCConfi
 	)
 	const flushSize = 200
 	checkpointOf := func() string {
-		if lastPos.Name == "" {
+		if writtenPos.Name == "" {
 			return ""
 		}
-		return formatCheckpoint(lastPos)
+		return formatCheckpoint(writtenPos)
 	}
 	flushOut := func(force bool) error {
 		if len(outBuf) == 0 {
@@ -92,19 +94,26 @@ func runMySQLCDC(ctx context.Context, stopping <-chan struct{}, cfg app.CDCConfi
 		if !force && len(outBuf) < flushSize && time.Since(pendingSince) < flushEvery {
 			return nil
 		}
-		if err := publishMessages(ctx, w, outBuf); err != nil {
+		if err := publishMessages(ctx, stopping, w, outBuf); err != nil {
 			return err
 		}
 		outBuf = outBuf[:0]
 		pendingSince = time.Time{}
+		writtenPos = pendingPos
 		return nil
+	}
+	// advanceWritten 在无待写缓冲时推进点位（rotate / 无输出事件）；有缓冲时不能越过未写出数据。
+	advanceWritten := func(p mysql.Position) {
+		if p.Name == "" || len(outBuf) > 0 {
+			return
+		}
+		writtenPos = p
+		pendingPos = p
 	}
 
 	for {
 		if shouldStop(ctx, stopping) {
-			if err := flushOut(true); err != nil {
-				return checkpointOf(), err
-			}
+			// 丢弃未写出缓冲；只带回已写出点位。
 			return checkpointOf(), nil
 		}
 		var (
@@ -120,7 +129,6 @@ func runMySQLCDC(ctx context.Context, stopping <-chan struct{}, cfg app.CDCConfi
 		evCancel()
 		if err != nil {
 			if shouldStop(ctx, stopping) {
-				_ = flushOut(true)
 				return checkpointOf(), nil
 			}
 			if len(outBuf) > 0 && (evCtx.Err() != nil || isTimeoutErr(err)) {
@@ -129,7 +137,9 @@ func runMySQLCDC(ctx context.Context, stopping <-chan struct{}, cfg app.CDCConfi
 				}
 				continue
 			}
-			_ = flushOut(true)
+			if err := flushOut(true); err != nil {
+				app.Logger.Error("cdc write flush failed", zap.String("name", cfg.Name), zap.Error(err))
+			}
 			return checkpointOf(), err
 		}
 		switch e := ev.Event.(type) {
@@ -138,7 +148,7 @@ func runMySQLCDC(ctx context.Context, stopping <-chan struct{}, cfg app.CDCConfi
 				return checkpointOf(), err
 			}
 			curFile = string(e.NextLogName)
-			lastPos = mysql.Position{Name: curFile, Pos: uint32(e.Position)}
+			advanceWritten(mysql.Position{Name: curFile, Pos: uint32(e.Position)})
 		case *replication.RowsEvent:
 			tm := e.Table
 			if tm == nil || !schemaMatch(tm.Schema, schema) {
@@ -156,20 +166,20 @@ func runMySQLCDC(ctx context.Context, stopping <-chan struct{}, cfg app.CDCConfi
 			if pendingSince.IsZero() {
 				pendingSince = time.Now()
 			}
-			lastPos = mysql.Position{Name: curFile, Pos: ev.Header.LogPos}
+			pendingPos = mysql.Position{Name: curFile, Pos: ev.Header.LogPos}
 			if err := flushOut(false); err != nil {
 				return checkpointOf(), err
 			}
 		default:
-			if ev.Header.LogPos > 0 && curFile != "" {
-				lastPos = mysql.Position{Name: curFile, Pos: ev.Header.LogPos}
-			}
 			if err := flushOut(false); err != nil {
 				return checkpointOf(), err
 			}
+			if ev.Header.LogPos > 0 && curFile != "" {
+				advanceWritten(mysql.Position{Name: curFile, Pos: ev.Header.LogPos})
+			}
 		}
-		if lastPos.Name != "" && (lastSave.IsZero() || time.Since(lastSave) >= 2*time.Second) {
-			saveCheckpoint(cfg.Name, formatCheckpoint(lastPos))
+		if writtenPos.Name != "" && (lastSave.IsZero() || time.Since(lastSave) >= 2*time.Second) {
+			saveCheckpoint(cfg.Name, formatCheckpoint(writtenPos))
 			lastSave = time.Now()
 		}
 	}

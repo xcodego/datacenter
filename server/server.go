@@ -12,6 +12,7 @@ import (
 	"datacenter/app"
 	"datacenter/cdc"
 	"datacenter/engine"
+	"datacenter/sink"
 
 	"go.uber.org/zap"
 )
@@ -24,13 +25,12 @@ type Server struct {
 	reg        *engine.Registry
 }
 
-var global *Server
-
+// Run 启动 HTTP / CDC / SINK，然后阻塞到 signal ctx 取消；
+// 取消后关 HTTP、等全部 worker、再关 registry，由 signal 统一驱动退出。
 func Run(ctx context.Context) error {
 	reg := engine.NewRegistry(app.Cfg)
 	mux := http.NewServeMux()
 	s := &Server{reg: reg}
-	global = s
 
 	mux.HandleFunc("/ws", s.handleWS)
 
@@ -75,16 +75,13 @@ func Run(ctx context.Context) error {
 		}
 	}()
 	cdc.StartRuntime(ctx, reg)
-	return nil
-}
+	sink.StartRuntime(ctx, reg)
 
-func Stop() {
-	if global == nil {
-		return
-	}
-	cdc.StopRuntime()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = global.httpServer.Shutdown(ctx)
-	global.reg.Close()
+	<-ctx.Done()
+	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = s.httpServer.Shutdown(shutCtx)
+	cancel()
+	app.WaitWorkers()
+	reg.Close()
+	return nil
 }

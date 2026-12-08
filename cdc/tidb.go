@@ -222,7 +222,7 @@ func tidbConsumeLoop(
 		if !force && len(outMsgs) < flushEveryN && time.Since(pendingSince) < flushEveryD {
 			return nil
 		}
-		if err := publishMessages(ctx, w, outMsgs); err != nil {
+		if err := publishMessages(ctx, stopping, w, outMsgs); err != nil {
 			return err
 		}
 		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -238,11 +238,10 @@ func tidbConsumeLoop(
 		pendingSince = time.Time{}
 		return nil
 	}
-	defer func() { _ = flush(true) }()
-
 	for {
 		if shouldStop(ctx, stopping) {
-			return flush(true)
+			// 已读未写缓冲直接丢弃，重启靠重放；在途 write 由 publishMessages 自行等完。
+			return nil
 		}
 		// Prefer non-blocking fill while we already have a batch; else wait for the next message.
 		var (
@@ -259,7 +258,7 @@ func tidbConsumeLoop(
 			cancel()
 			if err != nil {
 				if shouldStop(ctx, stopping) {
-					return flush(true)
+					return nil
 				}
 				if err := flush(true); err != nil {
 					return err
@@ -269,7 +268,7 @@ func tidbConsumeLoop(
 		}
 		if err != nil {
 			if shouldStop(ctx, stopping) {
-				return flush(true)
+				return nil
 			}
 			if err := flush(true); err != nil {
 				return err

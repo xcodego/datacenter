@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -15,10 +16,20 @@ import (
 )
 
 var (
-	Logger *zap.Logger
-	Meta   *sql.DB
-	Cfg    *Config
+	Logger   *zap.Logger
+	Meta     *sql.DB
+	Cfg      *Config
+	workerWG sync.WaitGroup
 )
+
+// AddWorker 在启动一个长期 worker goroutine 时调用（与 DoneWorker 成对）。
+func AddWorker() { workerWG.Add(1) }
+
+// DoneWorker 在 worker goroutine 退出时调用。
+func DoneWorker() { workerWG.Done() }
+
+// WaitWorkers 阻塞直到所有已登记 worker 退出；供 main 在 signal 之后调用。
+func WaitWorkers() { workerWG.Wait() }
 
 func Init(ctx context.Context) error {
 	{
@@ -72,6 +83,9 @@ func Init(ctx context.Context) error {
 	}
 	if err := initCDCTable(); err != nil {
 		return fmt.Errorf("init cdc table: %w", err)
+	}
+	if err := initSinkTable(); err != nil {
+		return fmt.Errorf("init sink table: %w", err)
 	}
 	if err := ensureDefaultAdmin(); err != nil {
 		return fmt.Errorf("ensure default admin: %w", err)

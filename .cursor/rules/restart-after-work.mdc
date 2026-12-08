@@ -1,38 +1,66 @@
 ---
-description: 功能或改动完成后必须重启 datacenter 服务；前端 build 后必须 go build；重启要快
+description: 做完事后重启 datacenter：先 kill -9 上次 PID，再脱离会话启新进程并写 PID
 alwaysApply: true
 ---
 
 # 做完事后重启服务
 
-实现、修复或构建完成后，不要只汇报结果就结束——**主动重启本仓库服务**，让改动立即生效。
+实现、修复或构建完成后，主动重启本仓库服务，让改动立即生效。
 
-## 重启步骤（要快）
+## 为什么不能裸 nohup
 
-一条命令串起来即可，**不要**长 sleep、不要前台挂着空等 30s/90s：
+`main` 会监听 `SIGTERM`。Agent Shell 收尾常给进程组发 SIGTERM，`nohup` 只挡 SIGHUP，**挡不住**，进程会「看起来启动成功、过几秒又没了」。
+
+启动必须：**新 session 脱离当前 shell 进程组**，并写入 `/tmp/datacenter.pid`。
+
+## 启动（唯一允许）
 
 ```bash
-# 改了 view/ 时：
-cd view && npm run build && cd .. && go build -o datacenter . && lsof -tiTCP:3206 -sTCP:LISTEN | xargs kill -9 2>/dev/null; ./datacenter
-
-# 只改 Go 时：
-go build -o datacenter . && lsof -tiTCP:3206 -sTCP:LISTEN | xargs kill -9 2>/dev/null; ./datacenter
+python3 - <<'PY'
+import os, sys
+os.chdir("/Users/kent/Documents/github/datacenter")
+pid = os.fork()
+if pid > 0:
+    open("/tmp/datacenter.pid", "w").write(str(pid) + "\n")
+    sys.exit(0)
+os.setsid()
+log = open("/tmp/datacenter.log", "ab", buffering=0)
+os.dup2(log.fileno(), 1)
+os.dup2(log.fileno(), 2)
+os.execve("./datacenter", ["./datacenter"], os.environ)
+PY
 ```
 
-1. `./datacenter` 用 **后台启动**（`block_until_ms: 0`），或只短等到日志出现 `http server starting` / `config loaded` 就结束等待
-2. **禁止** `sleep 1` / `sleep 2` 之类无意义等待；kill 后立刻启动
-3. **禁止**把整段重启命令的 `block_until_ms` 设成 60s/90s 去「等服务一直跑」——服务本就会常驻，等超时只是浪费时间
+- PID 必须写入 `/tmp/datacenter.pid`
+- Shell `block_until_ms` ≤ 5s（只确认起来）
+- 确认 log 有 `http server starting`，且监听 PID **等于** pid 文件
 
-## 硬性要求：前端 build 后必须 go build
+**禁止：** 前台跑；只用 `./datacenter &`；裸 `nohup ... &`（会被 shell SIGTERM 带走）；启动不写 PID；干等常驻进程。
 
-前端静态资源由 `server` 的 `//go:embed all:dist` **打进二进制**。因此：
+## 重启：先 kill -9 上次 PID，再启新的
 
-- 只要执行过 `view` 的 `npm run build`，**下一步必须** `go build -o datacenter .`
-- **禁止**只 `npm run build` 就 `./datacenter` 重启
-- 顺序：`npm run build` → `go build` → kill 3206 → `./datacenter`
+两步分开，禁止叠起第二个实例：
 
-## 注意
+```bash
+# 1) 强制结束上次启动的进程
+kill -9 "$(cat /tmp/datacenter.pid)" 2>/dev/null
+lsof -tiTCP:3206 -sTCP:LISTEN | xargs kill -9 2>/dev/null
+sleep 0.5
 
-- 仅改后端 Go、未动 `view/` 时可跳过前端 build，但仍需 `go build` 再重启
-- 不要 `kill -9` 无关进程；只杀本服务监听端口
-- 用户明确说「先别重启」时跳过
+# 2) 再按上面的「启动」块启新的（覆盖写 PID）
+```
+
+- 必须 `kill -9`；若 pid 文件与监听 PID 不一致，两个都杀
+
+## 构建后重启
+
+```bash
+# 改了 view/：
+cd view && npm run build && cd .. && go build -o datacenter .
+# 只改 Go：
+go build -o datacenter .
+```
+
+然后执行「先 kill -9 → 再启动」。前端 build 后必须再 `go build`（`//go:embed all:dist`）。
+
+用户明确说「先别重启」时跳过。

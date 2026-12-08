@@ -18,7 +18,5 @@ func main() {
 	if err := server.Run(ctx); err != nil {
 		panic(err)
 	}
-	<-ctx.Done()
-	server.Stop()
 	app.Stop()
 }

@@ -28,6 +28,12 @@ const router = createRouter({
           meta: { title: 'CDC 管理' },
         },
         {
+          path: 'sink',
+          name: 'sink',
+          component: () => import('@/views/Sink.vue'),
+          meta: { title: 'SINK 管理' },
+        },
+        {
           path: 'engine/:name',
           name: 'engine',
           component: () => import('@/views/Engine.vue'),

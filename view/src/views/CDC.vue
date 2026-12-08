@@ -73,7 +73,14 @@
       </el-table-column>
     </el-table>
 
-    <el-dialog v-model="createVisible" title="创建 CDC" width="720px" destroy-on-close>
+    <el-dialog
+      v-model="createVisible"
+      title="创建 CDC"
+      width="720px"
+      destroy-on-close
+      :close-on-click-modal="false"
+      :close-on-press-escape="false"
+    >
       <el-form label-width="110px" size="small">
         <el-form-item label="类型" required>
           <el-select v-model="createKind" style="width:100%" @change="onKindChange">
@@ -298,7 +305,6 @@
           style="display:none"
           @change="onImportFile"
         />
-        <el-checkbox v-model="importOverwrite">覆盖同名任务</el-checkbox>
       </div>
       <el-input
         v-model="importText"
@@ -356,7 +362,6 @@ const exportVisible = ref(false)
 const exportText = ref('')
 const importVisible = ref(false)
 const importText = ref('')
-const importOverwrite = ref(false)
 
 const createVisible = ref(false)
 const createKind = ref<CreateKind>('tidb')
@@ -644,7 +649,6 @@ function downloadExportText() {
 
 function openImport() {
   importText.value = ''
-  importOverwrite.value = false
   importVisible.value = true
 }
 
@@ -699,7 +703,7 @@ async function confirmImport() {
   }
   try {
     await ElMessageBox.confirm(
-      `确认导入 ${bundle.cdcs.length} 条 CDC？${importOverwrite.value ? '同名将覆盖重建。' : '同名将跳过。'}`,
+      `确认导入 ${bundle.cdcs.length} 条 CDC？不允许同名，存在同名将整批取消。`,
       '确认导入',
       { type: 'warning' },
     )
@@ -712,17 +716,15 @@ async function confirmImport() {
       payload: {
         version: bundle.version,
         cdcs: bundle.cdcs,
-        overwrite: importOverwrite.value,
       },
     })
     const created = data?.created || 0
-    const skipped = data?.skipped || 0
     const failed = data?.failed || 0
     if (failed > 0) {
       const firstErr = (data?.results || []).find((r: any) => !r.ok)?.error
-      ElMessage.warning(`导入完成：成功 ${created}，跳过 ${skipped}，失败 ${failed}${firstErr ? `（${firstErr}）` : ''}`)
+      ElMessage.warning(`导入完成：成功 ${created}，失败 ${failed}${firstErr ? `（${firstErr}）` : ''}`)
     } else {
-      ElMessage.success(`导入完成：成功 ${created}，跳过 ${skipped}`)
+      ElMessage.success(`导入完成：成功 ${created}`)
     }
     importVisible.value = false
     await load()

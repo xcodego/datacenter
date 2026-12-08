@@ -1,1 +1,0 @@
-import{S as e,i as t,r as n}from"./index-BOQqgM7j.js";function r(){return e(t)}function i(t){return e(n)}export{r as n,i as t};

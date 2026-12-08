@@ -16,8 +16,6 @@ import (
 	"go.uber.org/zap"
 )
 
-const drainTimeout = 30 * time.Second
-
 type worker struct {
 	cfg      app.CDCConfig
 	cancel   context.CancelFunc
@@ -39,6 +37,7 @@ var (
 )
 
 // StartRuntime loads running CDCs and starts workers.
+// Worker 挂在 signal ctx 上；进程退出仅靠 ctx 取消 + main 的 app.WaitWorkers。
 func StartRuntime(ctx context.Context, registry *engine.Registry) {
 	mu.Lock()
 	if rootCancel != nil {
@@ -61,24 +60,6 @@ func StartRuntime(ctx context.Context, registry *engine.Registry) {
 		if err := StartWorker(cfg); err != nil {
 			app.Logger.Error("start cdc worker", zap.String("name", cfg.Name), zap.Error(err))
 		}
-	}
-}
-
-// StopRuntime gracefully stops all CDC workers.
-func StopRuntime() {
-	mu.Lock()
-	names := make([]string, 0, len(workers))
-	for name := range workers {
-		names = append(names, name)
-	}
-	cancel := rootCancel
-	rootCancel = nil
-	mu.Unlock()
-	for _, name := range names {
-		StopWorker(name)
-	}
-	if cancel != nil {
-		cancel()
 	}
 }
 
@@ -112,7 +93,11 @@ func StartWorker(cfg app.CDCConfig) error {
 		done:     make(chan struct{}),
 	}
 	workers[cfg.Name] = w
-	go runWorker(ctx, w)
+	app.AddWorker()
+	go func() {
+		defer app.DoneWorker()
+		runWorker(ctx, w)
+	}()
 	return nil
 }
 
@@ -131,18 +116,11 @@ func StopWorker(name string) {
 	stopWorkerLocked(w)
 }
 
+// stopWorkerLocked 立刻拆掉 worker（Pause/Drop：删任务、留元数据），不等软排空。
 func stopWorkerLocked(w *worker) {
 	w.requestStop()
-	timer := time.NewTimer(drainTimeout)
-	defer timer.Stop()
-	select {
-	case <-w.done:
-		return
-	case <-timer.C:
-		app.Logger.Warn("cdc drain timeout, force cancel", zap.String("name", w.cfg.Name))
-		w.cancel()
-		<-w.done
-	}
+	w.cancel()
+	<-w.done
 }
 
 func runWorker(ctx context.Context, w *worker) {
@@ -265,15 +243,15 @@ func newKafkaWriter(dst engine.KafkaAccess, topic string) *kafka.Writer {
 	}
 }
 
-func publishEvent(ctx context.Context, w *kafka.Writer, key string, ev event) error {
+func publishEvent(ctx context.Context, stopping <-chan struct{}, w *kafka.Writer, key string, ev event) error {
 	msg, err := encodeKafkaMessage(key, ev)
 	if err != nil {
 		return err
 	}
-	return publishMessages(ctx, w, []kafka.Message{msg})
+	return publishMessages(ctx, stopping, w, []kafka.Message{msg})
 }
 
-func publishEvents(ctx context.Context, w *kafka.Writer, keyTmpl string, evs []event) error {
+func publishEvents(ctx context.Context, stopping <-chan struct{}, w *kafka.Writer, keyTmpl string, evs []event) error {
 	if len(evs) == 0 {
 		return nil
 	}
@@ -286,7 +264,7 @@ func publishEvents(ctx context.Context, w *kafka.Writer, keyTmpl string, evs []e
 		}
 		msgs = append(msgs, msg)
 	}
-	return publishMessages(ctx, w, msgs)
+	return publishMessages(ctx, stopping, w, msgs)
 }
 
 func encodeKafkaMessage(key string, ev event) (kafka.Message, error) {
@@ -301,9 +279,13 @@ func encodeKafkaMessage(key string, ev event) (kafka.Message, error) {
 	return msg, nil
 }
 
-func publishMessages(ctx context.Context, w *kafka.Writer, msgs []kafka.Message) error {
+func publishMessages(ctx context.Context, stopping <-chan struct{}, w *kafka.Writer, msgs []kafka.Message) error {
 	if len(msgs) == 0 {
 		return nil
+	}
+	// 与 sink 一致：退出信号已到则拒绝新写；未写出数据/未落点位可丢，靠重放。
+	if shouldStop(ctx, stopping) {
+		return fmt.Errorf("cdc stopped: refuse write")
 	}
 	for start := 0; start < len(msgs); start += kafkaWriteChunk {
 		end := start + kafkaWriteChunk
@@ -312,24 +294,20 @@ func publishMessages(ctx context.Context, w *kafka.Writer, msgs []kafka.Message)
 		}
 		chunk := msgs[start:end]
 		for {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
+			// 已进入本次 publish：WithoutCancel 等当次写完；失败且已停机则不重试。
 			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), kafkaWriteWait)
 			err := w.WriteMessages(writeCtx, chunk...)
 			cancel()
 			if err == nil {
 				break
 			}
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if shouldStop(ctx, stopping) {
+				app.Logger.Error("cdc exit write failed", zap.Int("messages", len(chunk)), zap.Error(err))
+				return err
 			}
 			app.Logger.Error("cdc write kafka failed, retry in 1s",
 				zap.Int("messages", len(chunk)), zap.Error(err))
-			if !sleep(ctx, nil, time.Second) {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
+			if !sleep(ctx, stopping, time.Second) {
 				return err
 			}
 		}

@@ -83,22 +83,17 @@ func (s *Server) handleCDC(ctx context.Context, req *wsRequest, sess *app.Sessio
 		if sess.Role != app.RoleAdmin {
 			return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
 		}
-		var p struct {
-			cdc.ExportBundle
-			Overwrite bool `json:"overwrite"`
-		}
+		var p cdc.ExportBundle
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
 		}
-		results, err := cdc.Import(ctx, p.ExportBundle, p.Overwrite)
+		results, err := cdc.Import(ctx, p)
 		if err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
 		}
-		okN, skipN, failN := 0, 0, 0
+		okN, failN := 0, 0
 		for _, r := range results {
-			if r.OK && r.Skipped {
-				skipN++
-			} else if r.OK {
+			if r.OK {
 				okN++
 			} else {
 				failN++
@@ -107,7 +102,6 @@ func (s *Server) handleCDC(ctx context.Context, req *wsRequest, sess *app.Sessio
 		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{
 			"results": results,
 			"created": okN,
-			"skipped": skipN,
 			"failed":  failN,
 		}}
 
