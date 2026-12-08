@@ -33,6 +33,11 @@
           </template>
         </el-menu-item>
 
+        <el-menu-item index="/cdc">
+          <el-icon><Connection /></el-icon>
+          <span>CDC 管理</span>
+        </el-menu-item>
+
         <el-menu-item v-if="auth?.role === 'admin'" index="/users">
           <el-icon><User /></el-icon>
           <span>用户管理</span>
@@ -75,7 +80,7 @@
         </div>
       </div>
       <div class="app-main">
-        <router-view />
+        <CachedRouterView />
       </div>
     </div>
   </div>
@@ -86,6 +91,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ws, type AuthState } from '@/ws'
 import { useEngines } from '@/stores/engines'
+import CachedRouterView from './CachedRouterView.vue'
 
 const SIDEBAR_KEY = 'dc_sidebar_width'
 const COLLAPSE_WIDTH = 64

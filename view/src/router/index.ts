@@ -22,6 +22,12 @@ const router = createRouter({
           meta: { title: '首页' },
         },
         {
+          path: 'cdc',
+          name: 'cdc',
+          component: () => import('@/views/CDC.vue'),
+          meta: { title: 'CDC 管理' },
+        },
+        {
           path: 'engine/:name',
           name: 'engine',
           component: () => import('@/views/Engine.vue'),

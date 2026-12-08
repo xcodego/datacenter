@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -26,6 +27,30 @@ func (d DataSource) Addr() string {
 		return ""
 	}
 	return addrs[0]
+}
+
+// HostPort splits the first endpoint into host and port.
+// If the host has no port, Port is used; defaultPort is the final fallback.
+func (d DataSource) HostPort(defaultPort int) (host string, port int, err error) {
+	addr := d.Addr()
+	if addr == "" {
+		return "", 0, fmt.Errorf("empty host")
+	}
+	if i := strings.LastIndex(addr, ":"); i > 0 {
+		host = addr[:i]
+		p, perr := strconv.Atoi(addr[i+1:])
+		if perr != nil || p <= 0 {
+			return "", 0, fmt.Errorf("invalid host:port %q", addr)
+		}
+		return host, p, nil
+	}
+	if d.Port > 0 {
+		return addr, d.Port, nil
+	}
+	if defaultPort > 0 {
+		return addr, defaultPort, nil
+	}
+	return "", 0, fmt.Errorf("port required for %q", addr)
 }
 
 // Addrs returns all host:port endpoints. Host may be comma-separated

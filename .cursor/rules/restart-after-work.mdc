@@ -1,5 +1,5 @@
 ---
-description: 功能或改动完成后必须重启 datacenter 服务
+description: 功能或改动完成后必须重启 datacenter 服务；前端 build 后必须 go build；重启要快
 alwaysApply: true
 ---
 
@@ -7,17 +7,32 @@ alwaysApply: true
 
 实现、修复或构建完成后，不要只汇报结果就结束——**主动重启本仓库服务**，让改动立即生效。
 
-## 重启步骤
+## 重启步骤（要快）
 
-1. 若改了 `view/`：先 `cd view && npm run build`
-2. 在仓库根目录：`go build -o datacenter .`
-3. 停掉占用配置端口的旧进程（默认 `config.yaml` 的 `port`，当前为 **3206**）：
-   `lsof -tiTCP:3206 -sTCP:LISTEN | xargs kill -9 2>/dev/null`
-4. 短暂等待后前台或后台启动：`./datacenter`
-5. 确认日志出现 config loaded / 服务监听，再告知用户已重启
+一条命令串起来即可，**不要**长 sleep、不要前台挂着空等 30s/90s：
+
+```bash
+# 改了 view/ 时：
+cd view && npm run build && cd .. && go build -o datacenter . && lsof -tiTCP:3206 -sTCP:LISTEN | xargs kill -9 2>/dev/null; ./datacenter
+
+# 只改 Go 时：
+go build -o datacenter . && lsof -tiTCP:3206 -sTCP:LISTEN | xargs kill -9 2>/dev/null; ./datacenter
+```
+
+1. `./datacenter` 用 **后台启动**（`block_until_ms: 0`），或只短等到日志出现 `http server starting` / `config loaded` 就结束等待
+2. **禁止** `sleep 1` / `sleep 2` 之类无意义等待；kill 后立刻启动
+3. **禁止**把整段重启命令的 `block_until_ms` 设成 60s/90s 去「等服务一直跑」——服务本就会常驻，等超时只是浪费时间
+
+## 硬性要求：前端 build 后必须 go build
+
+前端静态资源由 `server` 的 `//go:embed all:dist` **打进二进制**。因此：
+
+- 只要执行过 `view` 的 `npm run build`，**下一步必须** `go build -o datacenter .`
+- **禁止**只 `npm run build` 就 `./datacenter` 重启
+- 顺序：`npm run build` → `go build` → kill 3206 → `./datacenter`
 
 ## 注意
 
-- 仅改后端 Go 时可跳过前端 build
+- 仅改后端 Go、未动 `view/` 时可跳过前端 build，但仍需 `go build` 再重启
 - 不要 `kill -9` 无关进程；只杀本服务监听端口
 - 用户明确说「先别重启」时跳过

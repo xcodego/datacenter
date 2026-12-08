@@ -11,7 +11,15 @@
     <!-- TiDB 风格工作台：tables/collections + queries -->
     <div v-if="isWorkbench" class="engine-layout">
       <div class="engine-tree">
-        <div style="margin-bottom:8px;font-weight:600">导航</div>
+        <div class="nav-header">
+          <span class="nav-header-title">导航</span>
+          <el-button
+            link
+            type="primary"
+            :loading="navRefreshing"
+            @click="refreshNav"
+          >刷新</el-button>
+        </div>
 
         <!-- exchanges（RabbitMQ） -->
         <div v-if="caps.exchanges" class="tree-node">
@@ -2660,7 +2668,9 @@ type TreeNode = {
 
 const route = useRoute()
 const engines = useEngines()
-const name = computed(() => String(route.params.name || ''))
+// 按路由实例固定引擎名（keep-alive 下每个 /engine/:name 一份实例）
+const boundEngineName = String(route.params.name || '')
+const name = computed(() => boundEngineName)
 const engine = computed(() => engines.state.list.find((e) => e.name === name.value))
 const caps = computed(() => getEngineCaps(engine.value?.type))
 const isWorkbench = computed(() => caps.value.workbench)
@@ -6545,6 +6555,7 @@ type StmtResultItem = {
 }
 
 const running = ref(false)
+const navRefreshing = ref(false)
 const error = ref('')
 const result = ref<any>(null)
 const queryElapsedMs = ref<number | null>(null)
@@ -8438,6 +8449,27 @@ async function loadSQLTree() {
   sinksExpanded.value = false
   exchangesExpanded.value = false
   allTableNames.value = []
+  await reloadNavLists()
+}
+
+/** 刷新导航数据：保留展开/选中，只重拉列表与当前详情 */
+async function refreshNav() {
+  if (navRefreshing.value) return
+  navRefreshing.value = true
+  error.value = ''
+  try {
+    await reloadNavLists()
+    await refreshCurrentSelection()
+  } catch (e: any) {
+    const msg = e?.message || String(e)
+    error.value = msg
+    ElMessage.error(msg)
+  } finally {
+    navRefreshing.value = false
+  }
+}
+
+async function reloadNavLists() {
   if (caps.value.exchanges) {
     await loadExchangeList()
   } else {
@@ -8461,6 +8493,7 @@ async function loadSQLTree() {
         allTableNames.value = []
         rmqQueueNavStats.value = {}
         kafkaTopicNavStats.value = {}
+        throw e
       }
     }
   }
@@ -8478,6 +8511,26 @@ async function loadSQLTree() {
     await loadSavedQueries()
   } else {
     savedQueries.value = []
+  }
+}
+
+async function refreshCurrentSelection() {
+  if (panel.value === 'table' && currentTable.value) {
+    if (caps.value.objectKind === 'topic') await loadKafkaTopic()
+    else if (caps.value.objectKind === 'queue') await loadRmqQueue()
+    else await loadTable()
+    return
+  }
+  if (panel.value === 'exchange' && currentExchange.value) {
+    await loadRmqExchange()
+    return
+  }
+  if (panel.value === 'mview' && currentMView.value) {
+    await loadMView()
+    return
+  }
+  if (panel.value === 'sink' && currentSink.value) {
+    await loadSink()
   }
 }
 
@@ -9602,6 +9655,15 @@ onBeforeUnmount(() => {
 <style scoped>
 .tree-node {
   margin-bottom: 4px;
+}
+.nav-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.nav-header-title {
+  font-weight: 600;
 }
 .tree-node-label {
   display: flex;

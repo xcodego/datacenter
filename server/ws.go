@@ -146,6 +146,8 @@ func (s *Server) dispatch(ctx context.Context, req *wsRequest) wsResponse {
 			return s.handleEngine(ctx, req)
 		case "saved_query_list", "saved_query_create", "saved_query_update", "saved_query_delete":
 			return s.handleSavedQueries(req)
+		case "cdc_list", "cdc_create_mysql", "cdc_create_tidb", "cdc_pause", "cdc_resume", "cdc_drop", "cdc_export", "cdc_import":
+			return s.handleCDC(ctx, req, sess)
 		default:
 			return wsResponse{ID: req.ID, OK: false, Error: "unknown action"}
 		}

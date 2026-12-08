@@ -70,6 +70,9 @@ func Init(ctx context.Context) error {
 	if err := initMetaSchema(); err != nil {
 		return fmt.Errorf("init meta schema: %w", err)
 	}
+	if err := initCDCTable(); err != nil {
+		return fmt.Errorf("init cdc table: %w", err)
+	}
 	if err := ensureDefaultAdmin(); err != nil {
 		return fmt.Errorf("ensure default admin: %w", err)
 	}

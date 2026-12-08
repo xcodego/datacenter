@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"datacenter/app"
+	"datacenter/cdc"
 	"datacenter/engine"
 
 	"go.uber.org/zap"
@@ -73,6 +74,7 @@ func Run(ctx context.Context) error {
 			app.Logger.Error("http server failed", zap.Error(err))
 		}
 	}()
+	cdc.StartRuntime(ctx, reg)
 	return nil
 }
 
@@ -80,6 +82,7 @@ func Stop() {
 	if global == nil {
 		return
 	}
+	cdc.StopRuntime()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = global.httpServer.Shutdown(ctx)
