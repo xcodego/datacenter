@@ -31,6 +31,7 @@ type wsRequest struct {
 
 type wsResponse struct {
 	ID    string `json:"id"`
+	Event string `json:"event,omitempty"`
 	OK    bool   `json:"ok"`
 	Data  any    `json:"data,omitempty"`
 	Error string `json:"error,omitempty"`
@@ -87,6 +88,54 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				cancel()
 			}
 			send(wsResponse{ID: req.ID, OK: true, Data: map[string]any{"canceled": cancel != nil}})
+			continue
+		case "lua_exec":
+			if app.GetSession(req.Token) == nil {
+				send(wsResponse{ID: req.ID, OK: false, Error: "unauthorized"})
+				continue
+			}
+			reqCopy := req
+			ctx, cancel := context.WithCancel(connCtx)
+			inflightMu.Lock()
+			inflight[reqCopy.ID] = cancel
+			inflightMu.Unlock()
+			go func() {
+				defer func() {
+					inflightMu.Lock()
+					delete(inflight, reqCopy.ID)
+					inflightMu.Unlock()
+					cancel()
+				}()
+				var p struct {
+					Code string `json:"code"`
+				}
+				if err := json.Unmarshal(reqCopy.Payload, &p); err != nil {
+					send(wsResponse{ID: reqCopy.ID, OK: false, Error: "请求参数格式错误"})
+					return
+				}
+				start := time.Now()
+				err := runLuaScript(
+					ctx,
+					s.reg,
+					p.Code,
+					func(line string) {
+						send(wsResponse{ID: reqCopy.ID, Event: "lua_print", OK: true, Data: map[string]any{"text": line}})
+					},
+					func(val any) {
+						send(wsResponse{ID: reqCopy.ID, Event: "lua_report", OK: true, Data: map[string]any{"value": val}})
+					},
+				)
+				elapsed := time.Since(start).Milliseconds()
+				if err != nil {
+					errMsg := err.Error()
+					if ctx.Err() != nil && !strings.HasPrefix(errMsg, "已取消") {
+						errMsg = "已取消"
+					}
+					send(wsResponse{ID: reqCopy.ID, OK: false, Error: errMsg, Data: map[string]any{"elapsed_ms": elapsed}})
+					return
+				}
+				send(wsResponse{ID: reqCopy.ID, OK: true, Data: map[string]any{"elapsed_ms": elapsed}})
+			}()
 			continue
 		case "query", "mutate":
 			// 手动执行：不设超时，可被 cancel 中止；放到协程里，读循环才能继续接收 cancel

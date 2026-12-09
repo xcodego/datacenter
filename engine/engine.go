@@ -63,28 +63,28 @@ type QueryRequest struct {
 }
 
 type QueryResult struct {
-	Columns  []string         `json:"columns,omitempty"`
-	Rows     [][]any          `json:"rows,omitempty"`
-	Docs     []map[string]any `json:"docs,omitempty"`
-	Raw      any              `json:"raw,omitempty"`
-	Limit    int              `json:"limit,omitempty"`
-	Offset   int              `json:"offset,omitempty"`
-	HasMore  bool             `json:"has_more,omitempty"`
-	Message  string           `json:"message,omitempty"`
+	Columns []string         `json:"columns,omitempty"`
+	Rows    [][]any          `json:"rows,omitempty"`
+	Docs    []map[string]any `json:"docs,omitempty"`
+	Raw     any              `json:"raw,omitempty"`
+	Limit   int              `json:"limit,omitempty"`
+	Offset  int              `json:"offset,omitempty"`
+	HasMore bool             `json:"has_more,omitempty"`
+	Message string           `json:"message,omitempty"`
 }
 
 type MutateRequest struct {
-	Op         string          `json:"op"`
-	SQL        string          `json:"sql,omitempty"`
-	Key        string          `json:"key,omitempty"`
-	Value      any             `json:"value,omitempty"`
-	Database   string          `json:"database,omitempty"`
-	Table      string          `json:"table,omitempty"`
-	Collection string          `json:"collection,omitempty"`
-	Index      string          `json:"index,omitempty"`
-	DocID      string          `json:"doc_id,omitempty"`
-	Document   json.RawMessage `json:"document,omitempty"`
-	Filter     json.RawMessage `json:"filter,omitempty"`
+	Op          string          `json:"op"`
+	SQL         string          `json:"sql,omitempty"`
+	Key         string          `json:"key,omitempty"`
+	Value       any             `json:"value,omitempty"`
+	Database    string          `json:"database,omitempty"`
+	Table       string          `json:"table,omitempty"`
+	Collection  string          `json:"collection,omitempty"`
+	Index       string          `json:"index,omitempty"`
+	DocID       string          `json:"doc_id,omitempty"`
+	Document    json.RawMessage `json:"document,omitempty"`
+	Filter      json.RawMessage `json:"filter,omitempty"`
 	Topic       string          `json:"topic,omitempty"`
 	Queue       string          `json:"queue,omitempty"`
 	Exchange    string          `json:"exchange,omitempty"`

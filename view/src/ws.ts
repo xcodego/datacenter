@@ -24,6 +24,8 @@ export function saveAuth(auth: AuthState | null) {
 }
 
 type Handler = (data: any) => void
+export type WSEvent = { id: string; event: string; data: any }
+type EventHandler = (ev: WSEvent) => void
 
 class WSClient {
   private ws: WebSocket | null = null
@@ -32,6 +34,14 @@ class WSClient {
   private auth: AuthState | null = loadAuth()
   private openPromise: Promise<void> | null = null
   private listeners = new Set<() => void>()
+  private eventListeners = new Set<EventHandler>()
+
+  onEvent(fn: EventHandler) {
+    this.eventListeners.add(fn)
+    return () => {
+      this.eventListeners.delete(fn)
+    }
+  }
 
   getAuth() {
     return this.auth
@@ -84,6 +94,10 @@ class WSClient {
         try {
           // 保留超出 Number.MAX_SAFE_INTEGER 的整数（如 TiDB AUTO_RANDOM id），避免查询结果丢精度
           const msg = parseJSONLossless(ev.data)
+          if (msg.event) {
+            this.eventListeners.forEach((fn) => fn({ id: String(msg.id || ''), event: String(msg.event), data: msg.data }))
+            return
+          }
           const p = this.pending.get(msg.id)
           if (!p) return
           this.pending.delete(msg.id)

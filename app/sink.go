@@ -46,7 +46,7 @@ type SinkDownstream struct {
 	Name             string `json:"name"`
 	DstDB            string `json:"dst_db"`
 	DstTable         string `json:"dst_table"` // 表/集合/索引/topic/exchange；redis 可为空
-	Offset           string `json:"offset"`   // 消费投射 topic 的初始位点
+	Offset           string `json:"offset"`    // 消费投射 topic 的初始位点
 	KeyTemplate      string `json:"key_template"`
 	KeyType          string `json:"key_type"` // 仅 redis/redis_cluster：string | hash
 	EnableDelete     bool   `json:"enable_delete"`

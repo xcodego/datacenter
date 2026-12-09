@@ -37,7 +37,7 @@ func makeCDCBatch(n int) []byte {
 			},
 		}
 		before := map[string]any{
-			"id": i, "user": fmt.Sprintf("user_%d", i%100), "amt": float64(i%50), "status": "NEW",
+			"id": i, "user": fmt.Sprintf("user_%d", i%100), "amt": float64(i % 50), "status": "NEW",
 			"tags": []any{"vip"}, "ext": map[string]any{"city": "SH", "score": 0},
 		}
 		row := map[string]any{
@@ -223,11 +223,11 @@ type perfRow struct {
 // baselineBeforeSqueeze is the pre-optimization baseline from testdata/perf_json_report.md
 // (generated 2026-12-05, encoding/json.Decoder path).
 var baselineBeforeSqueeze = map[string]perfRow{
-	"CDC_Complex_1k":      {Name: "CDC_Complex_1k", Rows: 1000, NsPerOp: 9038734, BytesPerOp: 26671829, AllocsPerOp: 306955, RowsPerSec: 110635, MBPerSec: 31.41},
-	"CDC_Complex_10k":     {Name: "CDC_Complex_10k", Rows: 10000, NsPerOp: 84045535, BytesPerOp: 267885344, AllocsPerOp: 3072879, RowsPerSec: 118983, MBPerSec: 34.25},
-	"Nested_Heavy_1k":     {Name: "Nested_Heavy_1k", Rows: 1000, NsPerOp: 5466026, BytesPerOp: 14341152, AllocsPerOp: 174064, RowsPerSec: 182948, MBPerSec: 34.13},
-	"Nested_Heavy_10k":    {Name: "Nested_Heavy_10k", Rows: 10000, NsPerOp: 51192399, BytesPerOp: 144559015, AllocsPerOp: 1739424, RowsPerSec: 195341, MBPerSec: 36.81},
-	"CDC_Light_10k":       {Name: "CDC_Light_10k", Rows: 10000, NsPerOp: 43948501, BytesPerOp: 140671437, AllocsPerOp: 1475682, RowsPerSec: 227539, MBPerSec: 65.50},
+	"CDC_Complex_1k":       {Name: "CDC_Complex_1k", Rows: 1000, NsPerOp: 9038734, BytesPerOp: 26671829, AllocsPerOp: 306955, RowsPerSec: 110635, MBPerSec: 31.41},
+	"CDC_Complex_10k":      {Name: "CDC_Complex_10k", Rows: 10000, NsPerOp: 84045535, BytesPerOp: 267885344, AllocsPerOp: 3072879, RowsPerSec: 118983, MBPerSec: 34.25},
+	"Nested_Heavy_1k":      {Name: "Nested_Heavy_1k", Rows: 1000, NsPerOp: 5466026, BytesPerOp: 14341152, AllocsPerOp: 174064, RowsPerSec: 182948, MBPerSec: 34.13},
+	"Nested_Heavy_10k":     {Name: "Nested_Heavy_10k", Rows: 10000, NsPerOp: 51192399, BytesPerOp: 144559015, AllocsPerOp: 1739424, RowsPerSec: 195341, MBPerSec: 36.81},
+	"CDC_Light_10k":        {Name: "CDC_Light_10k", Rows: 10000, NsPerOp: 43948501, BytesPerOp: 140671437, AllocsPerOp: 1475682, RowsPerSec: 227539, MBPerSec: 65.50},
 	"SingleObject_Complex": {Name: "SingleObject_Complex", Rows: 1, NsPerOp: 13658, BytesPerOp: 24927, AllocsPerOp: 305, RowsPerSec: 73217, MBPerSec: 16.90},
 }
 

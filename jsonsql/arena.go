@@ -50,7 +50,7 @@ func (a *arena) allocKV(hint int) []objKV {
 	}
 	start := len(a.kvBuf)
 	a.kvBuf = a.kvBuf[:start+hint]
-	return a.kvBuf[start:start:start+hint]
+	return a.kvBuf[start : start : start+hint]
 }
 
 // allocVal returns a length-0 slice with at least hint capacity, backed by the arena.
@@ -70,5 +70,5 @@ func (a *arena) allocVal(hint int) []val {
 	}
 	start := len(a.valBuf)
 	a.valBuf = a.valBuf[:start+hint]
-	return a.valBuf[start:start:start+hint]
+	return a.valBuf[start : start : start+hint]
 }

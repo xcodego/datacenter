@@ -12,8 +12,10 @@
         <el-button :disabled="!isAdmin" :loading="exporting" @click="openExport">导出</el-button>
         <el-button :disabled="!isAdmin" @click="openImport">导入</el-button>
         <el-button :loading="loading" @click="load">刷新</el-button>
+        <el-button plain @click="helpVisible = true">帮助</el-button>
       </div>
     </div>
+    <HelpDrawer v-model="helpVisible" title="CDC 管理帮助" :sections="cdcHelpSections" />
 
     <el-table :data="items" border stripe size="small" v-loading="loading" empty-text="暂无 CDC 任务">
       <el-table-column prop="name" label="Name" min-width="120" show-overflow-tooltip />
@@ -324,6 +326,10 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ws } from '@/ws'
+import HelpDrawer from '@/components/HelpDrawer.vue'
+import { cdcHelpSections } from './help/pageHelps'
+
+const helpVisible = ref(false)
 import { useEngines } from '@/stores/engines'
 
 type CDCItem = {

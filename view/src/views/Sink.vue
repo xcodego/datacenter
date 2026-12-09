@@ -23,8 +23,10 @@
         >导出{{ selectedRows.length ? ` (${selectedRows.length})` : '' }}</el-button>
         <el-button :disabled="!isAdmin" @click="openImport">导入</el-button>
         <el-button :loading="loading" @click="load">刷新</el-button>
+        <el-button plain @click="helpVisible = true">帮助</el-button>
       </div>
     </div>
+    <HelpDrawer v-model="helpVisible" title="SINK 管理帮助" :sections="sinkHelpSections" />
 
     <el-table
       :data="filteredItems"
@@ -640,6 +642,10 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Codemirror } from 'vue-codemirror'
+import HelpDrawer from '@/components/HelpDrawer.vue'
+import { sinkHelpSections } from './help/pageHelps'
+
+const helpVisible = ref(false)
 import { sql as sqlLang, MySQL } from '@codemirror/lang-sql'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { EditorView, placeholder as cmPlaceholder } from '@codemirror/view'

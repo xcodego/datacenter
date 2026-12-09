@@ -358,12 +358,12 @@ func (e *kafkaEngine) browseTopic(ctx context.Context, topic string) (*BrowseRes
 				Kind: "topic_config",
 				Leaf: true,
 				Meta: map[string]any{
-					"name":       c.ConfigName,
-					"value":      c.ConfigValue,
-					"read_only":  c.ReadOnly,
-					"sensitive":  c.IsSensitive,
-					"default":    c.IsDefault,
-					"source":     c.ConfigSource,
+					"name":        c.ConfigName,
+					"value":       c.ConfigValue,
+					"read_only":   c.ReadOnly,
+					"sensitive":   c.IsSensitive,
+					"default":     c.IsDefault,
+					"source":      c.ConfigSource,
 					"source_name": configSourceName(c.ConfigSource),
 				},
 			})
@@ -764,12 +764,12 @@ func (e *kafkaEngine) browseConsumerGroup(ctx context.Context, groupID string, t
 		Kind: "consumer_group_info",
 		Leaf: true,
 		Meta: map[string]any{
-			"group_id":    groupID,
-			"state":       g.GroupState,
-			"members":     members,
+			"group_id":     groupID,
+			"state":        g.GroupState,
+			"members":      members,
 			"member_count": len(members),
-			"offsets":     offsetRows,
-			"total_lag":   totalLag,
+			"offsets":      offsetRows,
+			"total_lag":    totalLag,
 		},
 	}
 	nodes := make([]BrowseNode, 0, 1+len(offsetNodes))
@@ -787,6 +787,58 @@ func (e *kafkaEngine) Query(ctx context.Context, req QueryRequest) (*QueryResult
 	if limit <= 0 {
 		limit = 100
 	}
+	groupID := strings.TrimSpace(req.GroupID)
+	if groupID != "" {
+		start := kafka.FirstOffset
+		if req.Offset < 0 {
+			start = kafka.LastOffset
+		}
+		r := kafka.NewReader(kafka.ReaderConfig{
+			Brokers:     e.brokers,
+			GroupID:     groupID,
+			Topic:       topic,
+			StartOffset: start,
+			MinBytes:    1,
+			MaxBytes:    10e6,
+			MaxWait:     500 * time.Millisecond,
+			Dialer:      e.dialer,
+		})
+		defer r.Close()
+
+		var rows [][]any
+		deadline := time.Now().Add(8 * time.Second)
+		for len(rows) < limit && time.Now().Before(deadline) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			msg, err := r.FetchMessage(cctx)
+			cancel()
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				break
+			}
+			if err := r.CommitMessages(ctx, msg); err != nil {
+				return nil, err
+			}
+			rows = append(rows, []any{
+				msg.Partition,
+				msg.Offset,
+				string(msg.Key),
+				string(msg.Value),
+				msg.Time.Format(time.RFC3339),
+			})
+		}
+		return &QueryResult{
+			Columns: []string{"partition", "offset", "key", "value", "time"},
+			Rows:    rows,
+			Limit:   limit,
+			HasMore: len(rows) >= limit,
+		}, nil
+	}
+
 	partition := req.Partition
 	if partition < 0 {
 		partition = 0
@@ -1327,4 +1379,3 @@ func configSourceName(src int8) string {
 		return strconv.Itoa(int(src))
 	}
 }
-

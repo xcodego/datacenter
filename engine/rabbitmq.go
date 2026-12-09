@@ -206,24 +206,24 @@ func rmqQueueStatsMeta(it map[string]any) map[string]any {
 		messageRate = deliverRate
 	}
 	return map[string]any{
-		"messages":           rmqNum(it["messages"]),
-		"messages_ready":     rmqNum(it["messages_ready"]),
-		"messages_unacked":   rmqNum(it["messages_unacknowledged"]),
-		"consumers":          rmqNum(it["consumers"]),
-		"messages_rate":      msgRate,
-		"messages_ready_rate": readyRate,
+		"messages":              rmqNum(it["messages"]),
+		"messages_ready":        rmqNum(it["messages_ready"]),
+		"messages_unacked":      rmqNum(it["messages_unacknowledged"]),
+		"consumers":             rmqNum(it["consumers"]),
+		"messages_rate":         msgRate,
+		"messages_ready_rate":   readyRate,
 		"messages_unacked_rate": unackedRate,
-		"publish":            rmqNum(stats["publish"]),
-		"publish_rate":       publishRate,
-		"deliver":            rmqNum(stats["deliver"]),
-		"deliver_rate":       deliverRate,
-		"deliver_get":        rmqNum(stats["deliver_get"]),
-		"deliver_get_rate":   deliverGetRate,
-		"ack":                rmqNum(stats["ack"]),
-		"ack_rate":           ackRate,
-		"get":                rmqNum(stats["get"]),
-		"get_rate":           getRate,
-		"message_rate":       messageRate,
+		"publish":               rmqNum(stats["publish"]),
+		"publish_rate":          publishRate,
+		"deliver":               rmqNum(stats["deliver"]),
+		"deliver_rate":          deliverRate,
+		"deliver_get":           rmqNum(stats["deliver_get"]),
+		"deliver_get_rate":      deliverGetRate,
+		"ack":                   rmqNum(stats["ack"]),
+		"ack_rate":              ackRate,
+		"get":                   rmqNum(stats["get"]),
+		"get_rate":              getRate,
+		"message_rate":          messageRate,
 	}
 }
 
@@ -384,9 +384,9 @@ func rmqExchangeStatsMeta(it map[string]any) map[string]any {
 	inRate := rmqRateFromDetails(stats["publish_in_details"])
 	outRate := rmqRateFromDetails(stats["publish_out_details"])
 	return map[string]any{
-		"publish_in":      rmqNum(stats["publish_in"]),
-		"publish_out":     rmqNum(stats["publish_out"]),
-		"publish_in_rate": inRate,
+		"publish_in":       rmqNum(stats["publish_in"]),
+		"publish_out":      rmqNum(stats["publish_out"]),
+		"publish_in_rate":  inRate,
 		"publish_out_rate": outRate,
 		// message_rate: 展示用主速率（入站优先，否则出站）
 		"message_rate": inRate,
@@ -583,9 +583,9 @@ func (e *rabbitEngine) consumeAckLoop(ctx context.Context, vhost, queue string, 
 		HasMore: false,
 		Message: fmt.Sprintf("consumed and acked %d message(s)", total),
 		Raw: map[string]any{
-			"acked":      total,
-			"requested":  target,
-			"batch_max":  rmqPullBatchMax,
+			"acked":       total,
+			"requested":   target,
+			"batch_max":   rmqPullBatchMax,
 			"sample_rows": len(sample),
 		},
 	}, nil
@@ -1135,12 +1135,12 @@ func (e *rabbitEngine) publishMessage(ctx context.Context, req MutateRequest) (*
 	}
 	if len(req.Document) > 0 {
 		var wrap struct {
-			Exchange      string         `json:"exchange"`
-			RoutingKey    string         `json:"routing_key"`
-			Payload       string         `json:"payload"`
-			PayloadEncoding string       `json:"payload_encoding"`
-			Properties    map[string]any `json:"properties"`
-			ContentType   string         `json:"content_type"`
+			Exchange        string         `json:"exchange"`
+			RoutingKey      string         `json:"routing_key"`
+			Payload         string         `json:"payload"`
+			PayloadEncoding string         `json:"payload_encoding"`
+			Properties      map[string]any `json:"properties"`
+			ContentType     string         `json:"content_type"`
 		}
 		if err := json.Unmarshal(req.Document, &wrap); err == nil {
 			if wrap.Exchange != "" {

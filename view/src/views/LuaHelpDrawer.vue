@@ -1,0 +1,772 @@
+<template>
+  <el-drawer
+    :model-value="modelValue"
+    title="LUA 脚本帮助文档"
+    size="960px"
+    @update:model-value="emit('update:modelValue', $event)"
+  >
+    <div class="help-layout">
+      <aside class="help-nav">
+        <div
+          v-for="sec in helpSections"
+          :key="sec.id"
+          class="help-nav-item"
+          :class="{ active: activeId === sec.id }"
+          @click="activeId = sec.id"
+        >
+          {{ sec.title }}
+        </div>
+      </aside>
+
+      <div class="help-body">
+        <!-- 1. 输出与流程控制 -->
+        <div v-if="activeId === 'io'" class="help-section">
+          <h3>输出与流程控制</h3>
+          <p class="help-desc">
+            脚本运行在独立的 <strong>Lua 5.1</strong>（<code>gopher-lua</code>）沙箱中，每次执行拥有全新状态，互不干扰。
+          </p>
+
+          <h4>可用标准库与沙箱限制</h4>
+          <table class="help-table">
+            <thead>
+              <tr><th>类别</th><th>内容</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>已开放</td><td><code>base</code>、<code>table</code>、<code>string</code>、<code>math</code>、<code>coroutine</code></td><td>完整 Lua 5.1 标准库（已移除 <code>dofile</code> / <code>loadfile</code>）</td></tr>
+              <tr><td>安全 os</td><td><code>os.time</code>、<code>os.clock</code>、<code>os.date</code>、<code>os.difftime</code></td><td>仅保留时间函数，禁止 <code>os.execute</code> / <code>os.remove</code> / <code>os.getenv</code></td></tr>
+              <tr><td>已禁用</td><td><code>io</code>、<code>package</code>、<code>debug</code></td><td>禁止读写本地文件、加载外部模块与调试注入</td></tr>
+              <tr><td>取消机制</td><td>字节码级 <code>ctx</code> 检查</td><td>点击「取消执行」会立即中断循环、<code>sleep</code> 与正在进行的引擎读写</td></tr>
+            </tbody>
+          </table>
+
+          <h4>print(...)</h4>
+          <p>标准输出。将所有参数通过 <code>tostring</code> 转换后用制表符 <code>\t</code> 拼接为一行，<strong>实时流式追加</strong>到下方<strong>左侧</strong>日志面板。</p>
+          <pre class="help-code">print("任务开始", os.date("%Y-%m-%d %H:%M:%S"))
+print("count =", 42, "ok =", true, "empty =", nil)
+-- 调试 table 可结合 json.encode
+print("payload:", json.encode({ a = 1, b = { 2, 3 } }))</pre>
+
+          <h4>report(val)</h4>
+          <p>结构化结果输出。实时推送到下方<strong>右侧</strong>面板，<strong>多次调用会覆盖</strong>上一次内容。</p>
+          <table class="help-table">
+            <thead>
+              <tr><th>传入数据类型</th><th>右侧渲染方式</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>{ columns = {...}, rows = { {...} } }</code></td><td><code>el-table</code> 表格（可切 JSON）</td><td>直接兼容 SQL 引擎 <code>engine.query</code> 返回值</td></tr>
+              <tr><td><code>{ docs = { {...}, ... } }</code></td><td><code>el-table</code> 表格（可切 JSON）</td><td>直接兼容 MongoDB / ES <code>engine.query</code> 返回值</td></tr>
+              <tr><td>对象数组 <code>{ {k=v}, {k=v} }</code></td><td><code>el-table</code> 表格（可切 JSON）</td><td>自动汇总所有对象键作为表头列</td></tr>
+              <tr><td>普通 table / 嵌套数组</td><td>格式化 JSON</td><td>缩进 2 空格高亮展示</td></tr>
+              <tr><td>字符串 / 数字 / 布尔 / <code>nil</code></td><td>标量文本</td><td>直接展示值本身</td></tr>
+            </tbody>
+          </table>
+          <pre class="help-code">-- 进度覆盖更新
+report({ stage = "fetching", progress = "50%" })
+sleep(500)
+-- 最终输出结构化表格
+report({
+  { id = 1, name = "Alice", score = 98, active = true },
+  { id = 2, name = "Bob",   score = 87, active = false },
+})</pre>
+
+          <h4>sleep(ms) 与错误捕获（pcall）</h4>
+          <p><code>sleep(ms)</code> 休眠指定毫秒数并响应取消；引擎调用或 JSON 解析失败时会抛出 Lua 错误，可用 <code>pcall</code> 捕获避免中断整个脚本。</p>
+          <pre class="help-code">for i = 1, 5 do
+  local ok, res = pcall(engine.query, "mysql", "SELECT NOW() AS ts")
+  if ok then
+    print("第", i, "次成功:", res.rows[1][1])
+    report(res)
+  else
+    print("第", i, "次失败:", res)
+  end
+  sleep(1000)
+end</pre>
+        </div>
+
+        <!-- 2. 高效 JSON -->
+        <div v-else-if="activeId === 'json'" class="help-section">
+          <h3>高效 JSON 模块（json）</h3>
+          <p class="help-desc">底层使用 Go 高性能库 <code>github.com/goccy/go-json</code>，直接与 Lua 值互转。</p>
+
+          <h4>类型映射规则</h4>
+          <table class="help-table">
+            <thead>
+              <tr><th>Lua 类型</th><th>JSON 类型</th><th>注意事项</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>nil</code></td><td><code>null</code></td><td>table 中值为 <code>nil</code> 的键在 Lua 中等同不存在，不会输出</td></tr>
+              <tr><td><code>boolean</code></td><td><code>true</code> / <code>false</code></td><td>一对一映射</td></tr>
+              <tr><td><code>number</code></td><td>整数 / 浮点数</td><td>整数值自动输出为整数（无多余 <code>.0</code>）</td></tr>
+              <tr><td>连续 <code>1..n</code> 整数键 table</td><td>JSON 数组 <code>[...]</code></td><td>若混有字符串键或索引不连续，会转为 JSON 对象</td></tr>
+              <tr><td>空 table <code>{}</code></td><td>JSON 对象 <code>{}</code></td><td>Lua 无法区分空数组与空对象，默认编码为 <code>{}</code></td></tr>
+            </tbody>
+          </table>
+
+          <h4>json.encode(val)</h4>
+          <pre class="help-code">local raw = json.encode({
+  user = "alice",
+  age = 28,
+  roles = { "admin", "ops" },
+  meta = { region = "cn-east" },
+})
+print(raw)</pre>
+
+          <h4>json.decode(str)</h4>
+          <pre class="help-code">local ok, data = pcall(json.decode, '{"code":0,"items":[{"id":1},{"id":2}]}')
+if not ok then
+  print("JSON 格式错误:", data)
+  return
+end
+print("item count:", #data.items)
+report(data.items)</pre>
+        </div>
+
+        <!-- 3. Engine 通用 API -->
+        <div v-else-if="activeId === 'engine_api'" class="help-section">
+          <h3>Engine 通用 API（engine）</h3>
+          <p class="help-desc">
+            全局 <code>engine</code> 模块直接复用后端 <code>engine.Registry</code>，支持读写本系统 <code>config.yaml</code> 中配置的所有数据源。
+            调用失败时抛出 Lua 错误，可用 <code>pcall</code> 捕获。
+          </p>
+
+          <h4>函数签名</h4>
+          <table class="help-table">
+            <thead>
+              <tr><th>函数</th><th>参数</th><th>返回值</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>engine.list()</code></td><td>无</td><td><code>{ { name=..., type=... }, ... }</code></td></tr>
+              <tr><td><code>engine.browse(name, path)</code></td><td><code>name</code>: 引擎名；<code>path</code>: <code>BrowsePath</code> table（可省）</td><td><code>{ nodes = { { id, name, kind, leaf, meta }, ... } }</code></td></tr>
+              <tr><td><code>engine.query(name, req)</code></td><td><code>name</code>: 引擎名；<code>req</code>: SQL 字符串或 <code>QueryRequest</code> table</td><td><code>{ columns, rows, docs, raw, limit, offset, has_more, message }</code></td></tr>
+              <tr><td><code>engine.mutate(name, req)</code></td><td><code>name</code>: 引擎名；<code>req</code>: SQL 字符串或 <code>MutateRequest</code> table</td><td><code>{ affected, message, raw }</code></td></tr>
+              <tr><td><code>engine.stream(name, sql, opts, fn)</code></td><td><code>name</code>: SQL 引擎名；<code>sql</code>: SELECT 语句；<code>opts</code>: <code>{ cursor = "id", batch = 2000 }</code>（<code>cursor</code> 必填）；<code>fn(row, idx)</code>: 逐行回调，放在最后</td><td>已读取总行数（<code>number</code>），回调返回 <code>false</code> 可提前停止</td></tr>
+            </tbody>
+          </table>
+
+          <h4>常用请求字段速查</h4>
+          <ul>
+            <li><code>BrowsePath</code>：<code>database</code>、<code>schema</code>、<code>table</code>、<code>collection</code>、<code>index</code>、<code>prefix</code>、<code>bucket</code>、<code>topic</code>、<code>queue</code>、<code>exchange</code>、<code>vhost</code>、<code>key</code>、<code>group_id</code>、<code>kind</code></li>
+            <li><code>QueryRequest</code>：<code>sql</code>、<code>command</code>、<code>args</code>、<code>filter</code>、<code>pipeline</code>、<code>projection</code>、<code>sort</code>、<code>dsl</code>、<code>limit</code>、<code>offset</code>、<code>partition</code>、<code>database</code>、<code>table</code>、<code>collection</code>、<code>index</code>、<code>topic</code>、<code>queue</code>、<code>bucket</code>、<code>key</code>、<code>group_id</code></li>
+            <li><code>MutateRequest</code>：<code>op</code>、<code>sql</code>、<code>key</code>、<code>value</code>、<code>database</code>、<code>table</code>、<code>collection</code>、<code>index</code>、<code>doc_id</code>、<code>document</code>、<code>filter</code>、<code>topic</code>、<code>queue</code>、<code>exchange</code>、<code>bucket</code>、<code>body</code>、<code>content_type</code>、<code>group_id</code>、<code>partition</code></li>
+          </ul>
+
+          <h4>基础示例</h4>
+          <pre class="help-code">-- 1. 查看所有可用引擎
+local list = engine.list()
+for _, eng in ipairs(list) do
+  print(eng.name, "(" .. eng.type .. ")")
+end
+
+-- 2. 浏览引擎顶层元数据（表 / 集合 / 索引 / Topic 等）
+local meta = engine.browse("mysql", {})
+report(meta.nodes)</pre>
+        </div>
+
+        <!-- 4. SQL 引擎 CRUD -->
+        <div v-else-if="activeId === 'sql'" class="help-section">
+          <h3>SQL 引擎 CRUD（MySQL / TiDB / Doris / ClickHouse / RisingWave）</h3>
+          <p class="help-desc">
+            所有 SQL 引擎均支持 <code>engine.query(name, sqlStr)</code> 与 <code>engine.mutate(name, sqlStr)</code> 简写，也支持传入 table 指定 <code>limit</code> / <code>offset</code>。
+          </p>
+
+          <h4>Browse（浏览库表与表结构）</h4>
+          <pre class="help-code">-- 列出所有表
+local tables = engine.browse("mysql", {})
+print("表数量:", #(tables.nodes or {}))
+
+-- 查看某张表的列信息
+local cols = engine.browse("mysql", { table = "users" })
+report(cols.nodes)</pre>
+
+          <h4>Create（新增单条 / 批量写入）</h4>
+          <pre class="help-code">local r = engine.mutate("mysql", [[
+  INSERT INTO users (name, age, status)
+  VALUES
+    ('Alice', 28, 'active'),
+    ('Bob',   32, 'active')
+]])
+print("插入行数:", r.affected)</pre>
+
+          <h4>Read（查询并遍历结果集）</h4>
+          <pre class="help-code">local res = engine.query("mysql", {
+  sql = "SELECT id, name, age, status FROM users WHERE status = 'active' ORDER BY id DESC",
+  limit = 50,
+})
+print("列:", table.concat(res.columns or {}, ", "))
+print("行数:", #(res.rows or {}))
+
+-- 在 Lua 中逐行处理数据
+for i, row in ipairs(res.rows or {}) do
+  print(i, "id=" .. tostring(row[1]), "name=" .. tostring(row[2]))
+end
+
+-- 直接交给 report(res) 在右侧渲染为表格
+report(res)</pre>
+
+          <h4>Stream（按游标分批流式读取大表，与 TASK 一致）</h4>
+          <p>
+            与 TASK 相同的 keyset 分页：每批执行一条 <code>WHERE 游标 &gt; 上次值 ORDER BY 游标 LIMIT batch</code>，读完立即释放连接，逐行回调 <code>fn(row, idx)</code>，不会把整表装入内存。
+          </p>
+          <ul>
+            <li><code>opts.cursor</code>（<strong>必填</strong>）：游标列，如 <code>"id"</code>；降序 <code>"id desc"</code>；多列 <code>"a,b"</code>。游标列需要唯一且非 NULL（通常是主键或自增 id），并且必须出现在 SELECT 结果中。</li>
+            <li><code>opts.batch</code>：每批行数，默认 <code>2000</code>，上限 <code>20000</code>。</li>
+            <li>回调返回 <code>false</code> 会立即停止，后续批次不再查询；点击「取消执行」会立即中断。</li>
+            <li>返回值为已读取的总行数。</li>
+            <li>支持引擎：MySQL、TiDB、Doris（已用真实数据源验证）；ClickHouse、RisingWave 已实现但未实测。</li>
+          </ul>
+          <pre class="help-code">local total = 0
+local count = engine.stream("mysql", "SELECT id, name, amount FROM orders WHERE status = 'paid'", { cursor = "id", batch = 2000 }, function(row, idx)
+  total = total + (tonumber(row.amount) or 0)
+  if idx % 2000 == 0 then
+    print("已处理行数:", idx, "当前累计:", total)
+    report({ scanned = idx, total_amount = total, last_id = row.id })
+  end
+  -- 只需要前 10000 行时，返回 false 即可提前停止：
+  -- if idx >= 10000 then return false end
+end)
+print("流式读取完成，总行数:", count)
+report({ scanned = count, total_amount = total })</pre>
+
+          <h4>Stream（降序读取与多列游标）</h4>
+          <pre class="help-code">-- 从最大 id 往回读
+engine.stream("mysql", "SELECT id, name FROM users", { cursor = "id desc", batch = 1000 }, function(row, idx)
+  print(idx, row.id, row.name)
+  return idx < 100 -- 只读前 100 行
+end)
+
+-- 多列游标：(tenant_id, id) 组合为唯一键时使用
+engine.stream("tidb", "SELECT tenant_id, id, payload FROM events", { cursor = "tenant_id,id", batch = 5000 }, function(row, idx)
+  -- 处理 row.tenant_id / row.id / row.payload
+end)</pre>
+
+          <h4>Update（更新）</h4>
+          <pre class="help-code">local r = engine.mutate("mysql", [[
+  UPDATE users SET age = age + 1 WHERE name = 'Alice'
+]])
+print("影响行数:", r.affected)</pre>
+
+          <h4>Delete（删除）</h4>
+          <pre class="help-code">local r = engine.mutate("mysql", "DELETE FROM users WHERE name = 'Bob'")
+print("删除行数:", r.affected)</pre>
+        </div>
+
+        <!-- 5. Redis CRUD -->
+        <div v-else-if="activeId === 'redis'" class="help-section">
+          <h3>Redis / Redis Cluster CRUD</h3>
+          <p class="help-desc">
+            <code>engine.query</code> 支持执行任意 Redis 命令（<code>{ command = "CMD", args = {...} }</code>）；
+            <code>engine.mutate</code> 提供便捷的 <code>set</code> 与 <code>del</code> 操作。
+          </p>
+
+          <h4>Browse（扫描 Key）</h4>
+          <pre class="help-code">local res = engine.browse("redis", { prefix = "user:" })
+report(res.nodes)</pre>
+
+          <h4>Create / Update（String / Hash / ZSet / List）</h4>
+          <pre class="help-code">-- String 写入（mutate set）
+engine.mutate("redis", { op = "set", key = "user:1001", value = "Alice" })
+
+-- String 写入并设置过期时间（query 执行 SET EX）
+engine.query("redis", { command = "SET", args = { "session:abc", "token_val", "EX", 3600 } })
+
+-- Hash 写入
+engine.query("redis", { command = "HSET", args = { "profile:1001", "name", "Alice", "age", "28" } })
+
+-- Sorted Set 写入
+engine.query("redis", { command = "ZADD", args = { "rank:score", 98.5, "Alice", 87.0, "Bob" } })</pre>
+
+          <h4>Read（读取各类数据结构）</h4>
+          <pre class="help-code">-- String 读取
+local s = engine.query("redis", { command = "GET", args = { "user:1001" } })
+print("GET:", s.raw)
+
+-- Hash 读取（返回表格结构）
+local h = engine.query("redis", { command = "HGETALL", args = { "profile:1001" } })
+report(h)
+
+-- ZSet 倒序 Top 10
+local top = engine.query("redis", { command = "ZREVRANGE", args = { "rank:score", 0, 9, "WITHSCORES" } })
+print("Top:", json.encode(top.rows or top.raw))</pre>
+
+          <h4>Delete（删除 Key / Field）</h4>
+          <pre class="help-code">-- 删除整个 key
+local r = engine.mutate("redis", { op = "del", key = "user:1001" })
+print("deleted:", r.affected)
+
+-- 删除 Hash 中单个字段
+engine.query("redis", { command = "HDEL", args = { "profile:1001", "age" } })</pre>
+        </div>
+
+        <!-- 6. MongoDB CRUD -->
+        <div v-else-if="activeId === 'mongo'" class="help-section">
+          <h3>MongoDB CRUD</h3>
+          <p class="help-desc">
+            <code>filter</code>、<code>document</code>、<code>sort</code>、<code>projection</code>、<code>pipeline</code> 均可直接传 Lua table（自动序列化为 JSON）。
+            <code>engine.query</code> 返回的 <code>res.docs</code> 可直接通过 <code>report(res)</code> 渲染为表格。
+          </p>
+
+          <h4>Browse（列出集合）</h4>
+          <pre class="help-code">local cols = engine.browse("mongo", {})
+report(cols.nodes)</pre>
+
+          <h4>Create（单条 / 批量插入）</h4>
+          <pre class="help-code">-- insertOne（op 也支持 "insert"）
+engine.mutate("mongo", {
+  op = "insertOne",
+  collection = "orders",
+  document = { order_no = "O-1001", user = "Alice", amount = 199, status = "paid" },
+})
+
+-- insertMany
+engine.mutate("mongo", {
+  op = "insertMany",
+  collection = "orders",
+  document = {
+    { order_no = "O-1002", user = "Bob",   amount = 88,  status = "pending" },
+    { order_no = "O-1003", user = "Carol", amount = 320, status = "paid" },
+  },
+})</pre>
+
+          <h4>Read（条件查询 / 投影排序 / 聚合 Pipeline）</h4>
+          <pre class="help-code">-- 条件查询
+local res = engine.query("mongo", {
+  collection = "orders",
+  filter = { status = "paid", amount = { ["$gte"] = 100 } },
+  projection = { order_no = 1, user = 1, amount = 1 },
+  sort = { amount = -1 },
+  limit = 20,
+  offset = 0,
+})
+print("命中文档数:", #(res.docs or {}))
+report(res)
+
+-- 聚合查询（pipeline）
+local agg = engine.query("mongo", {
+  collection = "orders",
+  pipeline = {
+    { ["$match"] = { status = "paid" } },
+    { ["$group"] = { _id = "$user", total = { ["$sum"] = "$amount" }, cnt = { ["$sum"] = 1 } } },
+    { ["$sort"]  = { total = -1 } },
+  },
+})
+report(agg)</pre>
+
+          <h4>Update（更新 / 替换文档）</h4>
+          <pre class="help-code">-- updateOne / updateMany / replaceOne
+local r = engine.mutate("mongo", {
+  op = "updateOne",
+  collection = "orders",
+  filter = { order_no = "O-1002" },
+  document = { ["$set"] = { status = "paid", paid_at = os.time() } },
+})
+print("修改文档数:", r.affected)</pre>
+
+          <h4>Delete（删除文档）与索引管理</h4>
+          <pre class="help-code">-- deleteOne / deleteMany
+local r = engine.mutate("mongo", {
+  op = "deleteMany",
+  collection = "orders",
+  filter = { status = "cancelled" },
+})
+print("删除文档数:", r.affected)
+
+-- 创建 / 删除索引
+engine.mutate("mongo", { op = "createIndex", collection = "orders", document = { keys = { order_no = 1 }, unique = true } })
+engine.mutate("mongo", { op = "dropIndex",   collection = "orders", key = "order_no_1" })</pre>
+        </div>
+
+        <!-- 7. Elasticsearch CRUD -->
+        <div v-else-if="activeId === 'es'" class="help-section">
+          <h3>Elasticsearch CRUD</h3>
+          <p class="help-desc">支持索引管理、文档写入/更新/删除，以及完整 Search DSL（查询与聚合）。</p>
+
+          <h4>Browse（列出索引）</h4>
+          <pre class="help-code">local idxs = engine.browse("es", {})
+report(idxs.nodes)</pre>
+
+          <h4>Create（创建索引 / 写入文档）</h4>
+          <pre class="help-code">-- 创建索引（可选 settings / mappings）
+engine.mutate("es", {
+  op = "create_index",
+  index = "app_logs",
+  document = {
+    mappings = {
+      properties = {
+        level = { type = "keyword" },
+        msg   = { type = "text" },
+        ts    = { type = "long" },
+      },
+    },
+  },
+})
+
+-- 写入文档（op 支持 "index" / "insert"，doc_id 可选）
+local r = engine.mutate("es", {
+  op = "index",
+  index = "app_logs",
+  doc_id = "log-1001",
+  document = { level = "INFO", msg = "service started", ts = os.time() },
+})
+print(r.message)</pre>
+
+          <h4>Read（DSL 条件查询）</h4>
+          <pre class="help-code">local res = engine.query("es", {
+  index = "app_logs",
+  dsl = {
+    query = {
+      bool = {
+        must = {
+          { term = { level = "INFO" } },
+        },
+      },
+    },
+    sort = { { ts = { order = "desc" } } },
+    from = 0,
+    size = 20,
+  },
+})
+print("命中数:", #(res.docs or {}))
+report(res)</pre>
+
+          <h4>Update（局部更新文档 / 更新 Mapping）</h4>
+          <pre class="help-code">-- 局部更新文档（doc 合并）
+engine.mutate("es", {
+  op = "update",
+  index = "app_logs",
+  doc_id = "log-1001",
+  document = { level = "WARN", msg = "updated warning" },
+})</pre>
+
+          <h4>Delete（删除文档 / 删除索引）</h4>
+          <pre class="help-code">-- 删除单条文档
+engine.mutate("es", { op = "delete", index = "app_logs", doc_id = "log-1001" })
+
+-- 删除整个索引（谨慎操作）
+-- engine.mutate("es", { op = "delete_index", index = "app_logs" })</pre>
+        </div>
+
+        <!-- 8. Kafka CRUD -->
+        <div v-else-if="activeId === 'kafka'" class="help-section">
+          <h3>Kafka 读写与管理</h3>
+
+          <h4>Browse（列出 Topic / 消费组）</h4>
+          <pre class="help-code">local topics = engine.browse("kafka", {})
+report(topics.nodes)</pre>
+
+          <h4>Create / Produce（发送消息）</h4>
+          <pre class="help-code">local r = engine.mutate("kafka", {
+  op = "produce",
+  topic = "order_events",
+  key = "order-1001",
+  body = json.encode({ event = "paid", order_id = 1001, ts = os.time() }),
+})
+print("发送结果:", r.affected, r.message)</pre>
+
+          <h4>Read（方式 1：按分区与 offset 读取，不提交位点）</h4>
+          <p><code>offset = 0</code> 从最早开始，<code>offset &lt; 0</code> 从最新开始，<code>offset &gt; 0</code> 从指定绝对 offset 开始。</p>
+          <pre class="help-code">local res = engine.query("kafka", {
+  topic = "order_events",
+  partition = 0,
+  offset = 0,
+  limit = 20,
+})
+report(res)</pre>
+
+          <h4>Consume（方式 2：按消费组 group_id 消费并自动提交 offset）</h4>
+          <p>传入 <code>group_id</code> 后按 Kafka Consumer Group 消费全部分区并自动提交位点，可配合循环与 <code>sleep</code> 持续消费（点击「取消执行」立即停止）。</p>
+          <pre class="help-code">local total = 0
+while true do
+  local res = engine.query("kafka", {
+    topic = "order_events",
+    group_id = "lua_worker_group",
+    limit = 50,
+  })
+  local rows = res.rows or {}
+  if #rows > 0 then
+    total = total + #rows
+    for _, r in ipairs(rows) do
+      -- 列顺序: [1]=partition, [2]=offset, [3]=key, [4]=value, [5]=time
+      print(string.format("p=%s off=%s key=%s val=%s", r[1], r[2], r[3], r[4]))
+    end
+    report({ consumed_total = total, last_batch = #rows, time = os.date("%H:%M:%S") })
+  else
+    sleep(500)
+  end
+end</pre>
+
+          <h4>Update / Delete（Topic 与消费组管理）</h4>
+          <pre class="help-code">-- 创建 Topic
+engine.mutate("kafka", { op = "create_topic", topic = "demo_topic" })
+
+-- 扩容分区
+engine.mutate("kafka", { op = "create_partitions", topic = "demo_topic", partition = 6 })
+
+-- 删除 Topic
+engine.mutate("kafka", { op = "delete_topic", topic = "demo_topic" })
+
+-- 删除消费组
+engine.mutate("kafka", { op = "delete_consumer_group", group_id = "old_group" })</pre>
+        </div>
+
+        <!-- 9. RabbitMQ CRUD -->
+        <div v-else-if="activeId === 'rabbitmq'" class="help-section">
+          <h3>RabbitMQ 读写与管理</h3>
+
+          <h4>Browse（列出队列 / 交换机）</h4>
+          <pre class="help-code">local queues = engine.browse("rabbitmq", {})
+report(queues.nodes)</pre>
+
+          <h4>Create / Publish（发布消息）</h4>
+          <pre class="help-code">-- 直接发送到指定队列（默认交换机 exchange=""）
+engine.mutate("rabbitmq", {
+  op = "publish",
+  exchange = "",
+  queue = "demo_queue",
+  body = json.encode({ task = "sync", id = 1001 }),
+  content_type = "application/json",
+})
+
+-- 发送到自定义交换机（使用 key 作为 routing_key）
+engine.mutate("rabbitmq", {
+  op = "publish",
+  exchange = "events_ex",
+  key = "order.paid",
+  body = json.encode({ order_id = 1001 }),
+  content_type = "application/json",
+})</pre>
+
+          <h4>Read（方式 1：预览队列消息，不消费 / 自动 requeue）</h4>
+          <pre class="help-code">local res = engine.query("rabbitmq", {
+  queue = "demo_queue",
+  limit = 10,
+})
+-- 列顺序: [1]=exchange, [2]=routing_key, [3]=body, [4]=content_type, [5]=message_count, [6]=redelivered
+report(res)</pre>
+
+          <h4>Consume（方式 2：消费并 ACK，传入 command = "consume" 或 "ack"）</h4>
+          <p>拉取消息并执行 ACK（从队列中移除）；可结合循环与 <code>sleep</code> 持续消费，点击「取消执行」会立即停止。</p>
+          <pre class="help-code">local total = 0
+while true do
+  local res = engine.query("rabbitmq", {
+    queue = "demo_queue",
+    command = "consume", -- 也支持 "ack"
+    limit = 50,          -- 每次最多消费条数
+  })
+  local rows = res.rows or {}
+  if #rows > 0 then
+    total = total + #rows
+    for _, r in ipairs(rows) do
+      print(string.format("rk=%s body=%s", r[2], r[3]))
+    end
+    report({ consumed_total = total, last_batch = #rows, time = os.date("%H:%M:%S") })
+  else
+    sleep(500)
+  end
+end</pre>
+
+          <h4>Update / Delete（队列、交换机与绑定管理）</h4>
+          <pre class="help-code">-- 创建队列 / 交换机
+engine.mutate("rabbitmq", { op = "create_queue", queue = "demo_queue" })
+engine.mutate("rabbitmq", { op = "create_exchange", exchange = "events_ex", value = "topic" })
+
+-- 绑定 / 解绑（key 为 routing_key）
+engine.mutate("rabbitmq", { op = "bind",   exchange = "events_ex", queue = "demo_queue", key = "order.*" })
+engine.mutate("rabbitmq", { op = "unbind", exchange = "events_ex", queue = "demo_queue", key = "order.*" })
+
+-- 清空队列 / 删除队列 / 删除交换机
+engine.mutate("rabbitmq", { op = "purge_queue",     queue = "demo_queue" })
+engine.mutate("rabbitmq", { op = "delete_queue",    queue = "demo_queue" })
+engine.mutate("rabbitmq", { op = "delete_exchange", exchange = "events_ex" })</pre>
+        </div>
+
+        <!-- 10. S3 CRUD -->
+        <div v-else-if="activeId === 's3'" class="help-section">
+          <h3>S3 对象存储 CRUD</h3>
+
+          <h4>Browse（列出 Bucket 或对象目录）</h4>
+          <pre class="help-code">-- 列出所有 Bucket
+local buckets = engine.browse("s3", {})
+print("Buckets:", #(buckets.nodes or {}))
+
+-- 列出指定 Bucket 下某前缀的对象
+local objs = engine.browse("s3", { bucket = "my-bucket", prefix = "reports/2026/" })
+report(objs.nodes)</pre>
+
+          <h4>Create / Update（上传或覆盖对象）</h4>
+          <pre class="help-code">-- op 支持 "put" / "insert" / "update"
+local r = engine.mutate("s3", {
+  op = "put",
+  bucket = "my-bucket",
+  key = "reports/2026/daily.json",
+  body = json.encode({ date = os.date("%Y-%m-%d"), total = 1234 }),
+  content_type = "application/json",
+})
+print("uploaded:", r.affected, r.message)</pre>
+
+          <h4>Read（读取对象内容）</h4>
+          <pre class="help-code">local obj = engine.query("s3", {
+  bucket = "my-bucket",
+  key = "reports/2026/daily.json",
+})
+-- 若内容为 JSON 字符串，可解码后结构化展示
+if type(obj.raw) == "string" then
+  local ok, parsed = pcall(json.decode, obj.raw)
+  report(ok and parsed or obj.raw)
+else
+  report(obj)
+end</pre>
+
+          <h4>Delete（删除对象）</h4>
+          <pre class="help-code">local r = engine.mutate("s3", {
+  op = "delete",
+  bucket = "my-bucket",
+  key = "reports/2026/daily.json",
+})
+print("deleted:", r.affected)</pre>
+        </div>
+      </div>
+    </div>
+  </el-drawer>
+</template>
+
+<script setup lang="ts">
+import { ref } from 'vue'
+
+defineProps<{ modelValue: boolean }>()
+const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>()
+
+const activeId = ref('io')
+const helpSections = [
+  { id: 'io', title: '输出与流程控制' },
+  { id: 'json', title: '高效 JSON 模块' },
+  { id: 'engine_api', title: 'Engine 通用 API' },
+  { id: 'sql', title: 'SQL 引擎 CRUD' },
+  { id: 'redis', title: 'Redis CRUD' },
+  { id: 'mongo', title: 'MongoDB CRUD' },
+  { id: 'es', title: 'Elasticsearch CRUD' },
+  { id: 'kafka', title: 'Kafka 读写与管理' },
+  { id: 'rabbitmq', title: 'RabbitMQ 读写与管理' },
+  { id: 's3', title: 'S3 对象存储 CRUD' },
+]
+</script>
+
+<style scoped>
+.help-layout {
+  display: flex;
+  height: 100%;
+  gap: 16px;
+  min-height: 0;
+}
+
+.help-nav {
+  width: 190px;
+  flex-shrink: 0;
+  border-right: 1px solid #ebeef5;
+  padding-right: 10px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.help-nav-item {
+  padding: 8px 10px;
+  border-radius: 5px;
+  font-size: 13px;
+  color: #606266;
+  cursor: pointer;
+  user-select: none;
+}
+
+.help-nav-item:hover {
+  background: #f5f7fa;
+  color: #303133;
+}
+
+.help-nav-item.active {
+  background: #ecf5ff;
+  color: #409eff;
+  font-weight: 600;
+}
+
+.help-body {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding-right: 8px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: #303133;
+}
+
+.help-section h3 {
+  margin: 0 0 10px 0;
+  font-size: 16px;
+  color: #303133;
+}
+
+.help-section h4 {
+  margin: 16px 0 6px 0;
+  font-size: 14px;
+  color: #303133;
+}
+
+.help-section p {
+  margin: 0 0 8px 0;
+}
+
+.help-section ul {
+  margin: 0 0 8px 0;
+  padding-left: 18px;
+}
+
+.help-section li {
+  margin-bottom: 4px;
+}
+
+.help-section code {
+  background: #f4f4f5;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+.help-desc {
+  margin: 0 0 10px 0;
+  color: #606266;
+}
+
+.help-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 6px 0 12px 0;
+  font-size: 12px;
+}
+
+.help-table th,
+.help-table td {
+  border: 1px solid #ebeef5;
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.help-table th {
+  background: #f5f7fa;
+  font-weight: 600;
+  color: #303133;
+}
+
+.help-code {
+  margin: 4px 0 12px 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+</style>

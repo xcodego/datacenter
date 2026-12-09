@@ -138,24 +138,24 @@ type DownstreamRequest struct {
 
 // CreateRequest creates a Kafka topic → sink.output.<name> projection, with optional initial downstreams.
 type CreateRequest struct {
-	Name             string               `json:"name"`
-	SrcEngine        string               `json:"src_engine"`
-	SrcTopic         string               `json:"src_topic"`
-	SQL              string               `json:"sql"`
-	UniqueID         string               `json:"unique_id"`
-	Offset           string               `json:"offset"`
-	BatchSize        int64                `json:"batch_size"`
-	BatchMS          int64                `json:"batch_ms"`
-	TopicPartitions  int                  `json:"topic_partitions"`
-	TopicReplication int                  `json:"topic_replication"`
-	RetentionMS      string               `json:"retention_ms"`
-	RetentionBytes   string               `json:"retention_bytes"`
-	Downstreams      []DownstreamRequest  `json:"downstreams"`
+	Name             string              `json:"name"`
+	SrcEngine        string              `json:"src_engine"`
+	SrcTopic         string              `json:"src_topic"`
+	SQL              string              `json:"sql"`
+	UniqueID         string              `json:"unique_id"`
+	Offset           string              `json:"offset"`
+	BatchSize        int64               `json:"batch_size"`
+	BatchMS          int64               `json:"batch_ms"`
+	TopicPartitions  int                 `json:"topic_partitions"`
+	TopicReplication int                 `json:"topic_replication"`
+	RetentionMS      string              `json:"retention_ms"`
+	RetentionBytes   string              `json:"retention_bytes"`
+	Downstreams      []DownstreamRequest `json:"downstreams"`
 	// 兼容旧单下游字段（导入 v1）。
-	DstEngine        string `json:"dst_engine,omitempty"`
-	DstTable         string `json:"dst_table,omitempty"`
-	KeyTemplate      string `json:"key_template,omitempty"`
-	EnableDelete     bool   `json:"enable_delete,omitempty"`
+	DstEngine    string `json:"dst_engine,omitempty"`
+	DstTable     string `json:"dst_table,omitempty"`
+	KeyTemplate  string `json:"key_template,omitempty"`
+	EnableDelete bool   `json:"enable_delete,omitempty"`
 }
 
 func normalizeTopicCreate(partitions, replication int) (int, int) {
@@ -581,9 +581,9 @@ func AddDownstream(ctx context.Context, req AddDownstreamRequest) error {
 
 // DropDownstreamRequest removes one downstream.
 type DropDownstreamRequest struct {
-	SinkName     string `json:"sink_name"`
-	Name         string `json:"name"`
-	DeleteGroup  *bool  `json:"delete_group"`
+	SinkName    string `json:"sink_name"`
+	Name        string `json:"name"`
+	DeleteGroup *bool  `json:"delete_group"`
 }
 
 // DropDownstream stops and deletes one downstream without touching the projection.
@@ -830,8 +830,8 @@ func restartRunningDownstreams(ctx context.Context, sinkName string) error {
 
 // Pause / Resume 范围。
 const (
-	PauseScopeProject = "project" // 仅暂停投射
-	PauseScopeAll     = "all"     // 暂停投射 + 全部下游
+	PauseScopeProject      = "project"     // 仅暂停投射
+	PauseScopeAll          = "all"         // 暂停投射 + 全部下游
 	ResumeScopeProject     = "project"     // 仅恢复投射
 	ResumeScopeDownstreams = "downstreams" // 恢复全部下游（强制 running）
 )

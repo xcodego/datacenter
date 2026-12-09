@@ -51,13 +51,13 @@ func AsKafkaAccess(e Engine) (KafkaAccess, bool) {
 	return a, ok
 }
 
-func (e *mysqlFamily) SQLDB() *sql.DB           { return e.db }
+func (e *mysqlFamily) SQLDB() *sql.DB             { return e.db }
 func (e *mysqlFamily) DataSource() app.DataSource { return e.ds }
 
-func (e *kafkaEngine) KafkaBrokers() []string         { return e.brokers }
-func (e *kafkaEngine) KafkaDialer() *kafka.Dialer     { return e.dialer }
+func (e *kafkaEngine) KafkaBrokers() []string           { return e.brokers }
+func (e *kafkaEngine) KafkaDialer() *kafka.Dialer       { return e.dialer }
 func (e *kafkaEngine) KafkaTransport() *kafka.Transport { return e.transport() }
-func (e *kafkaEngine) KafkaClient() *kafka.Client     { return e.client() }
+func (e *kafkaEngine) KafkaClient() *kafka.Client       { return e.client() }
 
 func (e *kafkaEngine) TopicPartitions(ctx context.Context, topic string) ([]int, error) {
 	topic = strings.TrimSpace(topic)

@@ -1,0 +1,433 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"datacenter/engine"
+
+	gojson "github.com/goccy/go-json"
+	lua "github.com/yuin/gopher-lua"
+)
+
+func runLuaScript(
+	ctx context.Context,
+	reg *engine.Registry,
+	code string,
+	onPrint func(string),
+	onReport func(any),
+) error {
+	L := lua.NewState(lua.Options{
+		SkipOpenLibs: true,
+	})
+	defer L.Close()
+	L.SetContext(ctx)
+
+	// 加载标准库（排除 io / package / debug / 危险 os 操作）
+	for _, pair := range []struct {
+		name string
+		fn   lua.LGFunction
+	}{
+		{lua.BaseLibName, lua.OpenBase},
+		{lua.TabLibName, lua.OpenTable},
+		{lua.StringLibName, lua.OpenString},
+		{lua.MathLibName, lua.OpenMath},
+		{lua.CoroutineLibName, lua.OpenCoroutine},
+	} {
+		L.Push(L.NewFunction(pair.fn))
+		L.Push(lua.LString(pair.name))
+		L.Call(1, 0)
+	}
+	// 移除文件加载函数
+	L.SetGlobal("dofile", lua.LNil)
+	L.SetGlobal("loadfile", lua.LNil)
+
+	// 安全 os 子集：time / clock / date / difftime
+	openSafeOS(L)
+
+	// 重写 print(...) -> 实时流式输出到左侧
+	L.SetGlobal("print", L.NewFunction(func(L *lua.LState) int {
+		top := L.GetTop()
+		parts := make([]string, top)
+		for i := 1; i <= top; i++ {
+			parts[i-1] = L.ToStringMeta(L.Get(i)).String()
+		}
+		if onPrint != nil {
+			onPrint(strings.Join(parts, "\t"))
+		}
+		return 0
+	}))
+
+	// 注入 report(val) -> 覆盖式结构化输出到右侧
+	L.SetGlobal("report", L.NewFunction(func(L *lua.LState) int {
+		if onReport == nil {
+			return 0
+		}
+		if L.GetTop() == 0 {
+			onReport(nil)
+			return 0
+		}
+		onReport(luaToGo(L.Get(1)))
+		return 0
+	}))
+
+	// 注入 sleep(ms) -> 支持 ctx 取消
+	L.SetGlobal("sleep", L.NewFunction(func(L *lua.LState) int {
+		ms := L.CheckNumber(1)
+		if ms <= 0 {
+			return 0
+		}
+		timer := time.NewTimer(time.Duration(float64(ms)) * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			L.RaiseError("已取消")
+		case <-timer.C:
+		}
+		return 0
+	}))
+
+	// 注入高效 json 模块（基于 goccy/go-json）
+	openJSONLib(L)
+
+	// 注入引擎读写模块 engine
+	openEngineLib(L, ctx, reg)
+
+	if err := L.DoString(code); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("已取消")
+		}
+		return err
+	}
+	return nil
+}
+
+func openSafeOS(L *lua.LState) {
+	// 先借用 OpenOs 取出安全函数，再丢弃危险函数
+	L.Push(L.NewFunction(lua.OpenOs))
+	L.Push(lua.LString(lua.OsLibName))
+	L.Call(1, 0)
+	osTbl, ok := L.GetGlobal(lua.OsLibName).(*lua.LTable)
+	if !ok {
+		return
+	}
+	safe := L.NewTable()
+	for _, fn := range []string{"time", "clock", "date", "difftime"} {
+		safe.RawSetString(fn, osTbl.RawGetString(fn))
+	}
+	L.SetGlobal(lua.OsLibName, safe)
+}
+
+func openJSONLib(L *lua.LState) {
+	mod := L.NewTable()
+	mod.RawSetString("encode", L.NewFunction(func(L *lua.LState) int {
+		val := luaToGo(L.CheckAny(1))
+		b, err := gojson.Marshal(val)
+		if err != nil {
+			L.RaiseError("json.encode: %v", err)
+			return 0
+		}
+		L.Push(lua.LString(string(b)))
+		return 1
+	}))
+	mod.RawSetString("decode", L.NewFunction(func(L *lua.LState) int {
+		s := L.CheckString(1)
+		var v any
+		if err := gojson.Unmarshal([]byte(s), &v); err != nil {
+			L.RaiseError("json.decode: %v", err)
+			return 0
+		}
+		L.Push(goToLua(L, v))
+		return 1
+	}))
+	L.SetGlobal("json", mod)
+}
+
+func openEngineLib(L *lua.LState, ctx context.Context, reg *engine.Registry) {
+	mod := L.NewTable()
+
+	mod.RawSetString("list", L.NewFunction(func(L *lua.LState) int {
+		if reg == nil {
+			L.Push(L.NewTable())
+			return 1
+		}
+		list := reg.List()
+		out := make([]any, len(list))
+		for i, item := range list {
+			out[i] = item
+		}
+		L.Push(goToLua(L, out))
+		return 1
+	}))
+
+	mod.RawSetString("browse", L.NewFunction(func(L *lua.LState) int {
+		name := L.CheckString(1)
+		eng, ok := reg.Get(name)
+		if !ok {
+			L.RaiseError("engine.browse: 未找到引擎 %q", name)
+			return 0
+		}
+		var path engine.BrowsePath
+		if L.GetTop() >= 2 && L.Get(2) != lua.LNil {
+			raw, err := gojson.Marshal(luaToGo(L.Get(2)))
+			if err != nil {
+				L.RaiseError("engine.browse: 参数序列化失败: %v", err)
+				return 0
+			}
+			if err := gojson.Unmarshal(raw, &path); err != nil {
+				L.RaiseError("engine.browse: 参数解析失败: %v", err)
+				return 0
+			}
+		}
+		res, err := eng.Browse(ctx, path)
+		if err != nil {
+			L.RaiseError("engine.browse(%s): %v", name, err)
+			return 0
+		}
+		L.Push(structToLua(L, res))
+		return 1
+	}))
+
+	mod.RawSetString("query", L.NewFunction(func(L *lua.LState) int {
+		name := L.CheckString(1)
+		eng, ok := reg.Get(name)
+		if !ok {
+			L.RaiseError("engine.query: 未找到引擎 %q", name)
+			return 0
+		}
+		var req engine.QueryRequest
+		arg := L.CheckAny(2)
+		if s, ok := arg.(lua.LString); ok {
+			req.SQL = string(s)
+		} else {
+			raw, err := gojson.Marshal(luaToGo(arg))
+			if err != nil {
+				L.RaiseError("engine.query: 参数序列化失败: %v", err)
+				return 0
+			}
+			if err := gojson.Unmarshal(raw, &req); err != nil {
+				L.RaiseError("engine.query: 参数解析失败: %v", err)
+				return 0
+			}
+		}
+		res, err := eng.Query(ctx, req)
+		if err != nil {
+			L.RaiseError("engine.query(%s): %v", name, err)
+			return 0
+		}
+		L.Push(structToLua(L, res))
+		return 1
+	}))
+
+	mod.RawSetString("mutate", L.NewFunction(func(L *lua.LState) int {
+		name := L.CheckString(1)
+		eng, ok := reg.Get(name)
+		if !ok {
+			L.RaiseError("engine.mutate: 未找到引擎 %q", name)
+			return 0
+		}
+		var req engine.MutateRequest
+		arg := L.CheckAny(2)
+		if s, ok := arg.(lua.LString); ok {
+			req.Op = "sql"
+			req.SQL = string(s)
+		} else {
+			raw, err := gojson.Marshal(luaToGo(arg))
+			if err != nil {
+				L.RaiseError("engine.mutate: 参数序列化失败: %v", err)
+				return 0
+			}
+			if err := gojson.Unmarshal(raw, &req); err != nil {
+				L.RaiseError("engine.mutate: 参数解析失败: %v", err)
+				return 0
+			}
+		}
+		res, err := eng.Mutate(ctx, req)
+		if err != nil {
+			L.RaiseError("engine.mutate(%s): %v", name, err)
+			return 0
+		}
+		L.Push(structToLua(L, res))
+		return 1
+	}))
+
+	mod.RawSetString("stream", L.NewFunction(func(L *lua.LState) int {
+		name := L.CheckString(1)
+		sqlText := strings.TrimRight(strings.TrimSpace(L.CheckString(2)), "; \t\r\n")
+		opts := L.OptTable(3, nil)
+		cb := L.CheckFunction(4)
+		if sqlText == "" {
+			L.RaiseError("engine.stream: sql 不能为空")
+			return 0
+		}
+		cursorRaw := ""
+		batch := defaultStreamBatch
+		if opts != nil {
+			cursorRaw = lua.LVAsString(opts.RawGetString("cursor"))
+			if n, ok := opts.RawGetString("batch").(lua.LNumber); ok && int(n) > 0 {
+				batch = int(n)
+			}
+		}
+		cursorCols, desc, err := parseStreamCursor(cursorRaw)
+		if err != nil {
+			L.RaiseError("engine.stream: %v", err)
+			return 0
+		}
+		eng, ok := reg.Get(name)
+		if !ok {
+			L.RaiseError("engine.stream: 未找到引擎 %q", name)
+			return 0
+		}
+		type sqlDBProvider interface {
+			SQLDB() *sql.DB
+		}
+		provider, ok := eng.(sqlDBProvider)
+		if !ok || provider.SQLDB() == nil {
+			L.RaiseError("engine.stream: 引擎 %q 不支持 SQL 流式读取", name)
+			return 0
+		}
+		quote, ph, err := streamDialect(eng.Type())
+		if err != nil {
+			L.RaiseError("engine.stream: %v", err)
+			return 0
+		}
+		opt := cursorStreamOpts{
+			Quote:       quote,
+			Placeholder: ph,
+			Cursor:      cursorCols,
+			Desc:        desc,
+			Batch:       batch,
+		}
+		count, err := streamByCursor(ctx, provider.SQLDB(), sqlText, opt,
+			func(cols []string, vals []any, idx int64) (bool, error) {
+				rowTbl := L.NewTable()
+				for i, col := range cols {
+					v := vals[i]
+					if tm, ok := v.(time.Time); ok {
+						v = tm.Format(time.RFC3339)
+					}
+					rowTbl.RawSetString(col, goToLua(L, v))
+				}
+				if err := L.CallByParam(lua.P{
+					Fn:      cb,
+					NRet:    1,
+					Protect: true,
+				}, rowTbl, lua.LNumber(idx)); err != nil {
+					return false, err
+				}
+				ret := L.Get(-1)
+				L.Pop(1)
+				return ret != lua.LFalse, nil
+			})
+		if err != nil {
+			if ctx.Err() != nil {
+				L.RaiseError("已取消")
+				return 0
+			}
+			L.RaiseError("engine.stream(%s): %v", name, err)
+			return 0
+		}
+		L.Push(lua.LNumber(count))
+		return 1
+	}))
+
+	L.SetGlobal("engine", mod)
+}
+
+func structToLua(L *lua.LState, v any) lua.LValue {
+	b, err := gojson.Marshal(v)
+	if err != nil {
+		return lua.LNil
+	}
+	var out any
+	if err := gojson.Unmarshal(b, &out); err != nil {
+		return lua.LNil
+	}
+	return goToLua(L, out)
+}
+
+func luaToGo(lv lua.LValue) any {
+	switch v := lv.(type) {
+	case *lua.LNilType:
+		return nil
+	case lua.LBool:
+		return bool(v)
+	case lua.LString:
+		return string(v)
+	case lua.LNumber:
+		f := float64(v)
+		if !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) && f >= math.MinInt64 && f <= math.MaxInt64 {
+			return int64(f)
+		}
+		return f
+	case *lua.LTable:
+		maxn := v.MaxN()
+		if maxn == 0 {
+			// 空表或纯 map
+			m := make(map[string]any)
+			v.ForEach(func(k, val lua.LValue) {
+				m[k.String()] = luaToGo(val)
+			})
+			return m
+		}
+		// 检查是否全部为 1..maxn 的连续整数键
+		count := 0
+		isArray := true
+		v.ForEach(func(k, _ lua.LValue) {
+			count++
+			if kn, ok := k.(lua.LNumber); !ok || float64(kn) != math.Trunc(float64(kn)) || int(kn) < 1 || int(kn) > maxn {
+				isArray = false
+			}
+		})
+		if isArray && count == maxn {
+			arr := make([]any, maxn)
+			for i := 1; i <= maxn; i++ {
+				arr[i-1] = luaToGo(v.RawGetInt(i))
+			}
+			return arr
+		}
+		m := make(map[string]any, count)
+		v.ForEach(func(k, val lua.LValue) {
+			m[k.String()] = luaToGo(val)
+		})
+		return m
+	default:
+		return v.String()
+	}
+}
+
+func goToLua(L *lua.LState, v any) lua.LValue {
+	if v == nil {
+		return lua.LNil
+	}
+	switch val := v.(type) {
+	case bool:
+		return lua.LBool(val)
+	case string:
+		return lua.LString(val)
+	case int:
+		return lua.LNumber(val)
+	case int64:
+		return lua.LNumber(val)
+	case float64:
+		return lua.LNumber(val)
+	case []any:
+		tbl := L.NewTable()
+		for i, item := range val {
+			tbl.RawSetInt(i+1, goToLua(L, item))
+		}
+		return tbl
+	case map[string]any:
+		tbl := L.NewTable()
+		for k, item := range val {
+			tbl.RawSetString(k, goToLua(L, item))
+		}
+		return tbl
+	default:
+		return lua.LString(fmt.Sprint(val))
+	}
+}

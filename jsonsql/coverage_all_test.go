@@ -12,11 +12,11 @@ import (
 )
 
 type caseResult struct {
-	Name    string
+	Name     string
 	Category string
-	SQL     string
-	OK      bool
-	Detail  string
+	SQL      string
+	OK       bool
+	Detail   string
 }
 
 func TestAllBuiltinFunctionsCoverage(t *testing.T) {
@@ -465,18 +465,18 @@ func TestGenerateFunctionTestReport(t *testing.T) {
 		"json_quote": "json_quote('x')", "json_keys": "json_keys(json_object('a',1))", "json_length": "json_length(json_array(1))",
 		"json_depth": "json_depth(json_array(1))", "json_contains": "json_contains(json_array(1), json_array(1))",
 		"json_contains_path": "json_contains_path(json_object('a',1),'one','$.a')",
-		"json_overlaps": "json_overlaps(json_array(1), json_array(1))", "member_of": "member_of(1, json_array(1))",
+		"json_overlaps":      "json_overlaps(json_array(1), json_array(1))", "member_of": "member_of(1, json_array(1))",
 		"json_set": "json_set(json_object('a',1),'$.b',2)", "json_insert": "json_insert(json_object('a',1),'$.b',2)",
 		"json_replace": "json_replace(json_object('a',1),'$.a',2)", "json_remove": "json_remove(json_object('a',1),'$.a')",
 		"json_array_append": "json_array_append(json_array(1),'$',2)", "json_array_insert": "json_array_insert(json_array(1),'$[0]',0)",
-		"json_merge_patch": "json_merge_patch(json_object('a',1), json_object('b',2))",
+		"json_merge_patch":    "json_merge_patch(json_object('a',1), json_object('b',2))",
 		"json_merge_preserve": "json_merge_preserve(json_array(1), json_array(2))",
-		"json_merge": "json_merge(json_array(1), json_array(2))", "json_valid": "json_valid('1')",
+		"json_merge":          "json_merge(json_array(1), json_array(2))", "json_valid": "json_valid('1')",
 		"json_pretty": "json_pretty(json_array(1))", "json_search": "json_search(json_array('a'),'one','a')",
-		"json_value": "json_value(json_object('a','x'),'$.a')",
-		"json_schema_valid": "json_schema_valid(json_object('a',1), json_object('a',1))",
+		"json_value":                    "json_value(json_object('a','x'),'$.a')",
+		"json_schema_valid":             "json_schema_valid(json_object('a',1), json_object('a',1))",
 		"json_schema_validation_report": "json_schema_validation_report(json_object('a',1), json_object('a',1))",
-		"now": "now()", "current_timestamp": "current_timestamp()", "localtime": "localtime()",
+		"now":                           "now()", "current_timestamp": "current_timestamp()", "localtime": "localtime()",
 		"localtimestamp": "localtimestamp()", "sysdate": "sysdate()", "curdate": "curdate()",
 		"current_date": "current_date()", "curtime": "curtime()", "current_time": "current_time()",
 		"utc_date": "utc_date()", "utc_time": "utc_time()", "utc_timestamp": "utc_timestamp()",
@@ -502,10 +502,10 @@ func TestGenerateFunctionTestReport(t *testing.T) {
 		"monthname": "monthname('2024-06-15')", "dayname": "dayname('2024-06-15')",
 		"md5": "md5('a')", "sha1": "sha1('a')", "sha": "sha('a')", "sha2": "sha2('a',256)",
 		"to_base64": "to_base64('a')", "from_base64": "from_base64('YQ==')",
-		"aes_encrypt": "length(aes_encrypt('hi','0123456789abcdef'))",
-		"aes_decrypt": "aes_decrypt(aes_encrypt('hi','0123456789abcdef'),'0123456789abcdef')",
+		"aes_encrypt":  "length(aes_encrypt('hi','0123456789abcdef'))",
+		"aes_decrypt":  "aes_decrypt(aes_encrypt('hi','0123456789abcdef'),'0123456789abcdef')",
 		"random_bytes": "length(random_bytes(4))",
-		"regexp_like": "regexp_like('abc','b')", "regexp_replace": "regexp_replace('a1','[0-9]','X')",
+		"regexp_like":  "regexp_like('abc','b')", "regexp_replace": "regexp_replace('a1','[0-9]','X')",
 		"regexp_substr": "regexp_substr('a12','[0-9]+')", "regexp_instr": "regexp_instr('a1','[0-9]')",
 		"cast": "cast(1 AS char)", "convert": "convert('1', signed)",
 	}

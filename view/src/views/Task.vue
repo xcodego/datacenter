@@ -10,8 +10,10 @@
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <el-button type="primary" :disabled="!isAdmin" @click="openCreate">创建 TASK</el-button>
         <el-button :loading="loading" @click="load(false)">刷新</el-button>
+        <el-button plain @click="helpVisible = true">帮助</el-button>
       </div>
     </div>
+    <HelpDrawer v-model="helpVisible" title="TASK 管理帮助" :sections="taskHelpSections" />
 
     <el-table :data="items" border stripe size="small" v-loading="loading" empty-text="暂无 TASK 任务">
       <el-table-column prop="name" label="Name" min-width="120" show-overflow-tooltip />
@@ -215,6 +217,10 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ws } from '@/ws'
+import HelpDrawer from '@/components/HelpDrawer.vue'
+import { taskHelpSections } from './help/pageHelps'
+
+const helpVisible = ref(false)
 import { useEngines } from '@/stores/engines'
 
 interface TaskItem {

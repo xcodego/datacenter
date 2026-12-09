@@ -45,6 +45,10 @@
           <el-icon><List /></el-icon>
           <span>TASK 管理</span>
         </el-menu-item>
+        <el-menu-item index="/lua">
+          <el-icon><Document /></el-icon>
+          <span>LUA 管理</span>
+        </el-menu-item>
 
         <el-menu-item v-if="auth?.role === 'admin'" index="/users">
           <el-icon><User /></el-icon>

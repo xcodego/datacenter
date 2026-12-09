@@ -6,19 +6,29 @@
       <el-tag :type="engine?.health === 'ok' ? 'success' : 'danger'">
         {{ engine?.health === 'ok' ? '健康' : '异常/未知' }}
       </el-tag>
+      <div style="flex:1" />
+      <el-button size="small" plain @click="helpVisible = true">帮助</el-button>
     </div>
+    <HelpDrawer
+      v-model="helpVisible"
+      :title="`${name} (${engine?.type || '引擎'}) 帮助文档`"
+      :sections="engineHelpSections"
+    />
 
     <!-- TiDB 风格工作台：tables/collections + queries -->
     <div v-if="isWorkbench" class="engine-layout">
       <div class="engine-tree">
         <div class="nav-header">
           <span class="nav-header-title">导航</span>
-          <el-button
-            link
-            type="primary"
-            :loading="navRefreshing"
-            @click="refreshNav"
-          >刷新</el-button>
+          <div style="display:flex;align-items:center;gap:6px">
+            <el-button link type="info" @click="helpVisible = true">帮助</el-button>
+            <el-button
+              link
+              type="primary"
+              :loading="navRefreshing"
+              @click="refreshNav"
+            >刷新</el-button>
+          </div>
         </div>
 
         <!-- exchanges（RabbitMQ） -->
@@ -2630,6 +2640,11 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Codemirror } from 'vue-codemirror'
+import HelpDrawer from '@/components/HelpDrawer.vue'
+import { getEngineHelpSections } from './help/engineHelp'
+
+const helpVisible = ref(false)
+const engineHelpSections = computed(() => getEngineHelpSections(engine.value?.type, name.value))
 import { javascript } from '@codemirror/lang-javascript'
 import { MySQL, PostgreSQL, sql as sqlLang } from '@codemirror/lang-sql'
 import { acceptCompletion, autocompletion, completionStatus } from '@codemirror/autocomplete'

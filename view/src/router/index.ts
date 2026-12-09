@@ -40,6 +40,12 @@ const router = createRouter({
           meta: { title: 'TASK 管理' },
         },
         {
+          path: 'lua',
+          name: 'lua',
+          component: () => import('@/views/Lua.vue'),
+          meta: { title: 'LUA 管理' },
+        },
+        {
           path: 'engine/:name',
           name: 'engine',
           component: () => import('@/views/Engine.vue'),
