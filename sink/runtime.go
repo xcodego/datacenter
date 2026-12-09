@@ -488,6 +488,11 @@ func runDownstreamOnce(ctx context.Context, stopping <-chan struct{}, sink app.S
 	}
 	wcfg := writerCfgFrom(sink, ds)
 	if t.sql != nil && strings.TrimSpace(ds.DstTable) != "" {
+		colTypes, errCT := sqlTableColumnTypes(ctx, t, ds.DstTable)
+		if errCT != nil {
+			return fmt.Errorf("load sql column types: %w", errCT)
+		}
+		wcfg.ColTypes = colTypes
 		arCols, errAR := loadTiDBAutoRandomCols(ctx, t, ds.DstTable)
 		if errAR != nil {
 			return fmt.Errorf("load tidb auto_random columns: %w", errAR)
@@ -682,7 +687,7 @@ func newKafkaWriter(dst engine.KafkaAccess, topic string) *kafka.Writer {
 	}
 }
 
-// renderKey 渲染 key 模板：{.field} / {.a.b} 取行字段，其它占位符原样保留。
+// renderKey 渲染 key 模板：{.field} / {.a.b} 取行字段，其它字符（含外层 {} 如 user:{{.id}}）原样保留。
 func renderKey(tmpl string, r row) string {
 	if tmpl == "" {
 		return ""
@@ -690,26 +695,19 @@ func renderKey(tmpl string, r row) string {
 	var b strings.Builder
 	b.Grow(len(tmpl) + 16)
 	for i := 0; i < len(tmpl); {
-		if tmpl[i] != '{' {
+		if tmpl[i] != '{' || i+1 >= len(tmpl) || tmpl[i+1] != '.' {
 			b.WriteByte(tmpl[i])
 			i++
 			continue
 		}
-		j := strings.IndexByte(tmpl[i:], '}')
+		j := strings.IndexByte(tmpl[i+2:], '}')
 		if j < 0 {
 			b.WriteString(tmpl[i:])
 			break
 		}
-		j += i
-		ph := tmpl[i+1 : j]
-		if strings.HasPrefix(ph, ".") {
-			if v := rowField(r, ph[1:]); v != nil {
-				b.WriteString(scalarString(v))
-			}
-		} else {
-			b.WriteByte('{')
-			b.WriteString(ph)
-			b.WriteByte('}')
+		j += i + 2
+		if v := rowField(r, tmpl[i+2:j]); v != nil {
+			b.WriteString(scalarString(v))
 		}
 		i = j + 1
 	}

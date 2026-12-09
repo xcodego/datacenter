@@ -122,7 +122,7 @@ export function getEngineCaps(type?: string): EngineCaps {
         queries: true,
         objectLabel: 'tables',
         objectKind: 'table',
-        schemaEdit: false, // 已有表结构只读；新建表走 create 向导
+        schemaEdit: true, // ADD / DROP / ALTER COLUMN + COMMENT ON COLUMN
         indexEdit: true, // CREATE INDEX / DROP INDEX
         createTable: true,
         mviews: true,

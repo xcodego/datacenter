@@ -55,9 +55,21 @@ func TestParseJSONRowsKeepsBigInt(t *testing.T) {
 }
 
 func TestRenderKey(t *testing.T) {
-	r := row{"id": json.Number("7"), "user": map[string]any{"name": "kent"}, "a.b": "dot"}
+	r := row{"id": json.Number("7"), "user": map[string]any{"name": "kent"}, "a.b": "dot", "a": "user", "b": "abc"}
 	if got := renderKey("u:{.id}:{.user.name}:{.a.b}:{table}", r); got != "u:7:kent:dot:{table}" {
 		t.Fatalf("renderKey = %q", got)
+	}
+	if got := renderKey("{.a}:{{.b}}", r); got != "user:{abc}" {
+		t.Fatalf("renderKey hash tag = %q", got)
+	}
+	if got := renderKey("user:{abc}", r); got != "user:{abc}" {
+		t.Fatalf("renderKey literal = %q", got)
+	}
+	if err := validateKeyTemplate("{.a}:{{.b}}", []string{"a", "b"}); err != nil {
+		t.Fatalf("validateKeyTemplate = %v", err)
+	}
+	if err := validateKeyTemplate("{.a}:{{.missing}}", []string{"a", "b"}); err == nil {
+		t.Fatal("want error for unknown column inside {{.missing}}")
 	}
 }
 
@@ -67,5 +79,36 @@ func TestCompileSQLRequiresOp(t *testing.T) {
 	}
 	if _, _, err := compileSQL("SELECT * FROM t"); err == nil {
 		t.Fatal("want error for SELECT *")
+	}
+}
+
+func TestRedisKeyTypeAndValues(t *testing.T) {
+	if kt, err := normalizeRedisKeyType("redis", ""); err != nil || kt != "string" {
+		t.Fatalf("default redis key_type = %q, %v", kt, err)
+	}
+	if kt, err := normalizeRedisKeyType("redis_cluster", "hash"); err != nil || kt != "hash" {
+		t.Fatalf("hash key_type = %q, %v", kt, err)
+	}
+	if _, err := normalizeRedisKeyType("redis", "list"); err == nil {
+		t.Fatal("want error for invalid redis key_type")
+	}
+	if kt, err := normalizeRedisKeyType("kafka", "hash"); err != nil || kt != "" {
+		t.Fatalf("non-redis key_type = %q, %v", kt, err)
+	}
+
+	r := row{"id": json.Number("7"), "name": "kent"}
+	if v, err := redisValue(r, []string{"name"}); err != nil || v != "kent" {
+		t.Fatalf("redisValue single = %q, %v", v, err)
+	}
+	if v, err := redisValue(r, []string{"id", "name"}); err != nil || v != `{"id":7,"name":"kent"}` {
+		t.Fatalf("redisValue multi = %q, %v", v, err)
+	}
+	h1, err := redisHashFields(r, []string{"name"})
+	if err != nil || len(h1) != 1 || h1["name"] != "kent" {
+		t.Fatalf("redisHashFields single = %#v, %v", h1, err)
+	}
+	h2, err := redisHashFields(r, []string{"id", "name"})
+	if err != nil || len(h2) != 2 || h2["id"] != "7" || h2["name"] != "kent" {
+		t.Fatalf("redisHashFields multi = %#v, %v", h2, err)
 	}
 }

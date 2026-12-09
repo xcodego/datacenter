@@ -354,6 +354,12 @@
               </div>
               <pre class="stmt-result-sql">{{ item.sql }}</pre>
               <template v-if="item.ok">
+                <div
+                  v-if="item.data?.raw && item.data.raw.cursor !== undefined"
+                  class="stmt-result-cursor"
+                >
+                  <el-tag size="small" type="info">cursor: {{ item.data.raw.cursor }}</el-tag>
+                </div>
                 <el-table
                   v-if="stmtResultRows(item).length"
                   :data="stmtResultRows(item)"
@@ -1730,7 +1736,7 @@
           </template>
           <template v-else-if="caps.objectKind === 'index'">
             <div style="margin-bottom:8px;color:#909399;font-size:13px">
-              Elasticsearch mapping：已有字段不可改类型/删除；可追加新字段。
+              Elasticsearch mapping：已有字段不可改类型/删除；可追加新字段。datetime 会写成 ES date，且必须指定 format。
             </div>
             <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
               <el-button type="primary" size="small" :disabled="running" @click="addEsField">
@@ -1738,7 +1744,7 @@
               </el-button>
             </div>
             <el-table :data="schemaRows" row-key="key" border stripe max-height="560">
-              <el-table-column label="字段名" min-width="200">
+              <el-table-column label="字段名" min-width="180">
                 <template #default="{ row }">
                   <el-input
                     v-model="row.name"
@@ -1748,7 +1754,7 @@
                   />
                 </template>
               </el-table-column>
-              <el-table-column label="类型" min-width="180">
+              <el-table-column label="类型" min-width="150">
                 <template #default="{ row }">
                   <el-select
                     v-model="row.type"
@@ -1757,9 +1763,34 @@
                     allow-create
                     :disabled="!row.isNew"
                     style="width:100%"
+                    @change="(v: string) => onEsFieldTypeChange(row, v)"
                   >
                     <el-option v-for="t in esFieldTypes" :key="t" :label="t" :value="t" />
                   </el-select>
+                </template>
+              </el-table-column>
+              <el-table-column label="格式" min-width="280">
+                <template #default="{ row }">
+                  <el-select
+                    v-if="isEsDatetimeType(row.type)"
+                    v-model="row.extra"
+                    size="small"
+                    filterable
+                    allow-create
+                    clearable
+                    default-first-option
+                    :disabled="!row.isNew"
+                    placeholder="必填，如 yyyy-MM-dd HH:mm:ss||epoch_millis"
+                    style="width:100%"
+                  >
+                    <el-option
+                      v-for="f in esDatetimeFormatPresets"
+                      :key="f"
+                      :label="f"
+                      :value="f"
+                    />
+                  </el-select>
+                  <span v-else style="color:#c0c4cc">—</span>
                 </template>
               </el-table-column>
               <el-table-column label="操作" width="90" fixed="right">
@@ -1827,20 +1858,32 @@
                     <el-input v-model="row.name" size="small" :disabled="!canEditSchema" />
                   </template>
                 </el-table-column>
-                <el-table-column label="类型" min-width="180">
+                <el-table-column label="类型" min-width="240">
                   <template #default="{ row }">
-                    <el-select
-                      v-model="row.type"
-                      size="small"
-                      filterable
-                      allow-create
-                      default-first-option
-                      :disabled="!canEditSchema"
-                      placeholder="选择类型"
-                      style="width:100%"
-                    >
-                      <el-option v-for="t in typeOptions" :key="t" :label="t" :value="t" />
-                    </el-select>
+                    <div style="display:flex;gap:6px;align-items:center;width:100%">
+                      <el-select
+                        :model-value="getColumnBaseType(row)"
+                        size="small"
+                        filterable
+                        allow-create
+                        default-first-option
+                        :disabled="!canEditSchema"
+                        placeholder="选择类型"
+                        style="flex:1;min-width:110px"
+                        @update:model-value="(v: string) => onColumnBaseTypeChange(row, v)"
+                      >
+                        <el-option v-for="t in typeOptions" :key="t" :label="t" :value="t" />
+                      </el-select>
+                      <el-input
+                        v-if="getColumnTypeParamSpec(row)"
+                        :model-value="getColumnTypeParam(row)"
+                        size="small"
+                        :disabled="!canEditSchema"
+                        :placeholder="getColumnTypeParamSpec(row)?.placeholder || '参数'"
+                        style="width:100px;flex-shrink:0"
+                        @update:model-value="(v: string) => onColumnTypeParamChange(row, v)"
+                      />
+                    </div>
                   </template>
                 </el-table-column>
                 <el-table-column label="允许 NULL" width="110" align="center">
@@ -2711,10 +2754,31 @@ const esFieldTypes = [
   'double',
   'float',
   'boolean',
-  'date',
+  'datetime',
   'object',
   'nested',
 ]
+const esDatetimeFormatPresets = [
+  'yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis',
+  'yyyy-MM-dd HH:mm:ss||epoch_millis',
+  'yyyy-MM-dd\'T\'HH:mm:ss||strict_date_optional_time||epoch_millis',
+  'strict_date_optional_time||epoch_millis',
+  'epoch_millis',
+]
+const esDefaultDatetimeFormat = esDatetimeFormatPresets[0]
+
+function isEsDatetimeType(type: string) {
+  const t = String(type || '').trim().toLowerCase()
+  return t === 'datetime' || t === 'date'
+}
+
+function onEsFieldTypeChange(row: ColumnDef, type: string) {
+  if (isEsDatetimeType(type)) {
+    if (!row.extra.trim()) row.extra = esDefaultDatetimeFormat
+  } else if (row.isNew) {
+    row.extra = ''
+  }
+}
 const currentTable = ref('')
 const newTableName = ref('')
 const allTableNames = ref<string[]>([])
@@ -3751,6 +3815,12 @@ const confirmDialogTitle = computed(() => {
   return '确认执行 SQL'
 })
 const confirmDialogHint = computed(() => {
+  if (sqlAction.value === 'rmq-delete-exchange') {
+    return '仅删除 exchange（解绑），不会删除任何 queue'
+  }
+  if (sqlAction.value === 'rmq-delete-queue') {
+    return '仅删除 queue，不会删除任何 exchange'
+  }
   if (isEsConfirmAction.value || isKafkaConfirmAction.value || isRmqConfirmAction.value) {
     return '可直接编辑下方 JSON（mutate payload），确认后执行'
   }
@@ -3845,20 +3915,14 @@ const mysqlTypeOptions = [
   'mediumint',
   'smallint',
   'tinyint',
-  'tinyint(1)',
-  'varchar(32)',
-  'varchar(64)',
-  'varchar(128)',
-  'varchar(255)',
-  'char(1)',
-  'char(36)',
+  'boolean',
+  'varchar',
+  'char',
   'text',
   'mediumtext',
   'longtext',
   'json',
-  'decimal(10,2)',
-  'decimal(18,2)',
-  'decimal(18,5)',
+  'decimal',
   'float',
   'double',
   'datetime',
@@ -3868,8 +3932,8 @@ const mysqlTypeOptions = [
   'blob',
   'mediumblob',
   'longblob',
-  'binary(16)',
-  'varbinary(255)',
+  'binary',
+  'varbinary',
 ]
 const clickhouseTypeOptions = [
   'UInt64',
@@ -3883,13 +3947,13 @@ const clickhouseTypeOptions = [
   'Float64',
   'Float32',
   'String',
-  'FixedString(16)',
+  'FixedString',
   'Date',
   'DateTime',
-  'DateTime64(3)',
+  'DateTime64',
   'UUID',
   'Bool',
-  'Decimal(18, 2)',
+  'Decimal',
   'JSON',
 ]
 const risingwaveTypeOptions = [
@@ -3914,6 +3978,89 @@ const typeOptions = computed(() => {
   if (engine.value?.type === 'risingwave') return risingwaveTypeOptions
   return mysqlTypeOptions
 })
+
+type TypeParamSpec = {
+  defaultParam: string
+  placeholder: string
+  required: boolean
+}
+
+const mysqlTypeParamSpecs: Record<string, TypeParamSpec> = {
+  varchar: { defaultParam: '255', placeholder: '长度', required: true },
+  char: { defaultParam: '36', placeholder: '长度', required: true },
+  varbinary: { defaultParam: '255', placeholder: '长度', required: true },
+  binary: { defaultParam: '16', placeholder: '长度', required: true },
+  decimal: { defaultParam: '18,2', placeholder: '精度,标度', required: true },
+  numeric: { defaultParam: '18,2', placeholder: '精度,标度', required: true },
+}
+
+const clickhouseTypeParamSpecs: Record<string, TypeParamSpec> = {
+  fixedstring: { defaultParam: '16', placeholder: '长度', required: true },
+  datetime64: { defaultParam: '3', placeholder: '精度(0-9)', required: true },
+  decimal: { defaultParam: '18, 2', placeholder: '精度,标度', required: true },
+}
+
+function getTypeParamSpecByBase(base: string): TypeParamSpec | null {
+  const key = base.trim().toLowerCase()
+  if (!key) return null
+  if (engine.value?.type === 'clickhouse') {
+    return clickhouseTypeParamSpecs[key] || null
+  }
+  if (engine.value?.type === 'risingwave') {
+    return null
+  }
+  return mysqlTypeParamSpecs[key] || null
+}
+
+function splitColumnType(rawType: string): { base: string; param: string } {
+  const raw = (rawType || '').trim()
+  const m = raw.match(/^([A-Za-z0-9_]+)\s*\(([^)]*)\)$/)
+  if (m) {
+    const base = m[1]
+    if (getTypeParamSpecByBase(base)) {
+      return { base, param: m[2] }
+    }
+  }
+  return { base: raw, param: '' }
+}
+
+function getColumnBaseType(row: ColumnDef): string {
+  return splitColumnType(row.type).base
+}
+
+function getColumnTypeParam(row: ColumnDef): string {
+  return splitColumnType(row.type).param
+}
+
+function getColumnTypeParamSpec(row: ColumnDef): TypeParamSpec | null {
+  return getTypeParamSpecByBase(getColumnBaseType(row))
+}
+
+function onColumnBaseTypeChange(row: ColumnDef, newBase: string) {
+  const v = (newBase || '').trim()
+  if (!v) {
+    row.type = ''
+    return
+  }
+  if (/\(/.test(v)) {
+    row.type = v
+    return
+  }
+  const spec = getTypeParamSpecByBase(v)
+  if (spec) {
+    const prev = splitColumnType(row.type)
+    const param = prev.base.toLowerCase() === v.toLowerCase() && prev.param.trim() ? prev.param.trim() : spec.defaultParam
+    row.type = `${v}(${param})`
+    return
+  }
+  row.type = v
+}
+
+function onColumnTypeParamChange(row: ColumnDef, newParam: string) {
+  const base = getColumnBaseType(row)
+  if (!base) return
+  row.type = `${base}(${newParam})`
+}
 const extraOptions = [
   { label: '无', value: '' },
   { label: '自增（auto_increment）', value: 'auto_increment' },
@@ -4166,13 +4313,18 @@ function addEsField() {
   })
 }
 
-function buildEsProperties(rows: ColumnDef[]): Record<string, { type: string }> {
-  const props: Record<string, { type: string }> = {}
+function buildEsProperties(rows: ColumnDef[]): Record<string, Record<string, string>> {
+  const props: Record<string, Record<string, string>> = {}
   for (const row of rows) {
     const name = row.name.trim()
     const type = row.type.trim()
     if (!name || !type) continue
-    props[name] = { type }
+    if (isEsDatetimeType(type)) {
+      const format = row.extra.trim()
+      props[name] = format ? { type: 'date', format } : { type: 'date' }
+    } else {
+      props[name] = { type }
+    }
   }
   return props
 }
@@ -4187,10 +4339,15 @@ function parseEsMappingProperties(meta: any, indexName: string): ColumnDef[] {
   let i = 0
   for (const [fname, def] of Object.entries(properties as Record<string, any>)) {
     i += 1
-    const typ =
+    let typ =
       def && typeof def === 'object'
         ? String(def.type || (def.properties ? 'object' : 'keyword'))
         : 'keyword'
+    let extra = ''
+    if (typ === 'date') {
+      typ = 'datetime'
+      extra = String((def as any)?.format || '')
+    }
     rows.push({
       key: `es-${i}-${fname}`,
       originName: fname,
@@ -4198,7 +4355,7 @@ function parseEsMappingProperties(meta: any, indexName: string): ColumnDef[] {
       type: typ,
       nullable: true,
       defaultValue: '',
-      extra: '',
+      extra,
       comment: '',
       isNew: false,
     })
@@ -4257,6 +4414,10 @@ function saveEsMapping() {
         ElMessage.warning('字段名和类型不能为空')
         return
       }
+      if (isEsDatetimeType(row.type) && !row.extra.trim()) {
+        ElMessage.warning(`datetime 字段「${row.name.trim() || '(未命名)'}」必须填写格式`)
+        return
+      }
     }
     confirmSQL.value = JSON.stringify(
       {
@@ -4281,6 +4442,10 @@ function saveEsMapping() {
   for (const row of added) {
     if (!row.name.trim() || !row.type.trim()) {
       ElMessage.warning('新增字段的名称和类型不能为空')
+      return
+    }
+    if (isEsDatetimeType(row.type) && !row.extra.trim()) {
+      ElMessage.warning(`datetime 字段「${row.name.trim() || '(未命名)'}」必须填写格式`)
       return
     }
   }
@@ -5826,7 +5991,7 @@ function splitRedisCommands(text: string): string[] {
   return text
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith('#'))
+    .filter((line) => line && !line.startsWith('#') && !line.startsWith('//'))
 }
 
 function validateRunnableSQL(text: string): string | null {
@@ -6461,10 +6626,10 @@ function startCreateTable() {
         key: 'new-2',
         originName: '',
         name: 'created_at',
-        type: 'date',
+        type: 'datetime',
         nullable: true,
         defaultValue: '',
-        extra: '',
+        extra: esDefaultDatetimeFormat,
         comment: '',
         isNew: true,
       },
@@ -6781,18 +6946,37 @@ function validateColumn(c: ColumnDef, index: number): string | null {
   if (!/^[A-Za-z][A-Za-z0-9]*(?:\s*\([\s\S]*\))?(?:\s+[A-Za-z0-9_]+)*$/.test(type)) {
     return `${label}：类型格式不合法`
   }
+  if (engine.value?.type === 'risingwave') {
+    // RisingWave 实测：CHAR 不支持；varchar / numeric / timestamp 等不接受长度/精度参数
+    if (/^char(?!acter\s+varying\b)/i.test(type)) {
+      return `${label}：RisingWave 不支持 CHAR，请使用 varchar`
+    }
+    if (/^(varchar|character\s+varying|numeric|decimal|timestamp|timestamptz|time|varbinary|bit)\s*\(/i.test(type)) {
+      return `${label}：RisingWave 的 ${type.split('(')[0].trim()} 不支持参数，请去掉括号（如 varchar、numeric）`
+    }
+  }
+  const { base: typeBase, param: typeParam } = splitColumnType(type)
+  const paramSpec = getTypeParamSpecByBase(typeBase)
+  if (paramSpec?.required && !typeParam.trim()) {
+    return `${label}：${typeBase} 必须填写参数（例如 ${paramSpec.defaultParam}）`
+  }
   if (/\(\s*\)/.test(type) && !/^(enum|set)\s*\(/i.test(type)) {
     return `${label}：类型括号内不能为空`
   }
-  const lengthTypes = /^(varchar|char|varbinary|binary|decimal|numeric)\b/i
+  const lengthTypes = /^(varchar|char|varbinary|binary|decimal|numeric|fixedstring|datetime64)\b/i
   // RisingWave（PG 风格）的 varchar / numeric 等不要求写长度
   if (engine.value?.type !== 'risingwave' && lengthTypes.test(type) && !/\(/.test(type)) {
-    return `${label}：${type.split(/\s+/)[0]} 需要长度，例如 varchar(64)`
+    return `${label}：${type.split(/\s+/)[0]} 需要参数，例如 ${paramSpec?.defaultParam || '64'}`
   }
-  const lenMatch = type.match(/^(varchar|char|varbinary|binary)\s*\(\s*(\d+)\s*\)/i)
+  const lenMatch = type.match(/^(varchar|char|varbinary|binary|fixedstring)\s*\(\s*(\d+)\s*\)/i)
   if (lenMatch) {
     const n = Number(lenMatch[2])
     if (!Number.isFinite(n) || n <= 0) return `${label}：长度必须为正整数`
+  }
+  const dt64Match = type.match(/^datetime64\s*\(\s*(\d+)\s*\)/i)
+  if (dt64Match) {
+    const p = Number(dt64Match[1])
+    if (!Number.isFinite(p) || p < 0 || p > 9) return `${label}：DateTime64 精度需在 0~9`
   }
   const decMatch = type.match(/^(decimal|numeric)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)/i)
   if (decMatch) {
@@ -6916,6 +7100,50 @@ function buildAlterSQL(): string[] {
     if (!currentKeys.has(old.key)) {
       stmts.push(`ALTER TABLE ${table} DROP COLUMN ${quoteIdent(old.originName)}`)
     }
+  }
+
+  if (engine.value?.type === 'risingwave') {
+    for (const cur of schemaRows.value) {
+      const colName = quoteIdent(cur.name.trim())
+      if (cur.isNew || !originMap.has(cur.key)) {
+        stmts.push(`ALTER TABLE ${table} ADD COLUMN ${columnSQL(cur)}`)
+        if (cur.comment.trim()) {
+          stmts.push(
+            `COMMENT ON COLUMN ${table}.${colName} IS '${cur.comment.trim().replace(/'/g, "''")}'`,
+          )
+        }
+        continue
+      }
+      const old = originMap.get(cur.key)!
+      if (cur.name !== old.originName) {
+        stmts.push(`ALTER TABLE ${table} RENAME COLUMN ${quoteIdent(old.originName)} TO ${colName}`)
+      }
+      if (cur.type.trim() !== old.type.trim()) {
+        stmts.push(`ALTER TABLE ${table} ALTER COLUMN ${colName} TYPE ${cur.type.trim()}`)
+      }
+      if (cur.nullable !== old.nullable) {
+        stmts.push(`ALTER TABLE ${table} ALTER COLUMN ${colName} ${cur.nullable ? 'DROP NOT NULL' : 'SET NOT NULL'}`)
+      }
+      if (cur.defaultValue !== old.defaultValue) {
+        const v = cur.defaultValue.trim()
+        if (v === '') {
+          stmts.push(`ALTER TABLE ${table} ALTER COLUMN ${colName} DROP DEFAULT`)
+        } else if (/^(NULL|now\(\)|current_timestamp)$/i.test(v) || /^-?\d+(\.\d+)?$/.test(v)) {
+          stmts.push(`ALTER TABLE ${table} ALTER COLUMN ${colName} SET DEFAULT ${v}`)
+        } else {
+          stmts.push(`ALTER TABLE ${table} ALTER COLUMN ${colName} SET DEFAULT '${v.replace(/'/g, "''")}'`)
+        }
+      }
+      if (cur.comment !== old.comment) {
+        const cmt = cur.comment.trim()
+        stmts.push(
+          cmt
+            ? `COMMENT ON COLUMN ${table}.${colName} IS '${cmt.replace(/'/g, "''")}'`
+            : `COMMENT ON COLUMN ${table}.${colName} IS NULL`,
+        )
+      }
+    }
+    return stmts
   }
 
   for (let i = 0; i < schemaRows.value.length; i++) {
@@ -9183,14 +9411,14 @@ async function executeRmqMutateSQL() {
     sqlDialogVisible.value = false
     if (action === 'rmq-create-queue') {
       ElMessage.success(`已创建 queue：${createdQueue}`)
-      await loadSQLTree()
+      await loadRmqQueueList()
       tablesExpanded.value = true
       if (createdQueue) selectTable(createdQueue)
     } else if (action === 'rmq-delete-queue') {
-      ElMessage.success(`已删除 queue：${first.queue}`)
+      ElMessage.success(`已删除 queue：${first.queue}（未删除 exchange）`)
       panel.value = ''
       currentTable.value = ''
-      await loadSQLTree()
+      await loadRmqQueueList()
       tablesExpanded.value = true
     } else if (action === 'rmq-purge-queue') {
       ElMessage.success(`已清空 queue：${first.queue}`)
@@ -9198,14 +9426,14 @@ async function executeRmqMutateSQL() {
       await loadRmqQueue()
     } else if (action === 'rmq-create-exchange') {
       ElMessage.success(`已创建 exchange：${createdExchange}`)
-      await loadSQLTree()
+      await loadExchangeList()
       exchangesExpanded.value = true
       if (createdExchange) selectExchange(createdExchange)
     } else if (action === 'rmq-delete-exchange') {
-      ElMessage.success(`已删除 exchange：${first.exchange}`)
+      ElMessage.success(`已删除 exchange：${first.exchange}（未删除 queue）`)
       panel.value = ''
       currentExchange.value = null
-      await loadSQLTree()
+      await loadExchangeList()
       exchangesExpanded.value = true
     } else if (action === 'rmq-bind') {
       ElMessage.success('绑定已创建')
@@ -9868,6 +10096,11 @@ onBeforeUnmount(() => {
   word-break: break-word;
   max-height: 120px;
   overflow: auto;
+}
+.stmt-result-cursor {
+  padding: 6px 10px;
+  border-bottom: 1px solid #ebeef5;
+  background: #fff;
 }
 .stmt-result-table {
   width: 100%;

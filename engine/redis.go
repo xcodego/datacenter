@@ -3,8 +3,10 @@ package engine
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -313,10 +315,14 @@ func (e *redisEngine) Query(ctx context.Context, req QueryRequest) (*QueryResult
 	if err != nil {
 		return nil, err
 	}
-	return normalizeRedisResult(parts[0], res), nil
+	return normalizeRedisResult(parts, res), nil
 }
 
-func normalizeRedisResult(cmd string, res any) *QueryResult {
+func normalizeRedisResult(parts []string, res any) *QueryResult {
+	cmd := ""
+	if len(parts) > 0 {
+		cmd = parts[0]
+	}
 	switch v := res.(type) {
 	case nil:
 		return &QueryResult{Message: "(nil)"}
@@ -330,27 +336,235 @@ func normalizeRedisResult(cmd string, res any) *QueryResult {
 	case bool:
 		return &QueryResult{Columns: []string{"value"}, Rows: [][]any{{v}}, Message: fmt.Sprint(v)}
 	case map[string]string:
-		rows := make([][]any, 0, len(v))
-		for k, val := range v {
-			rows = append(rows, []any{k, val})
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		rows := make([][]any, 0, len(keys))
+		for _, k := range keys {
+			rows = append(rows, []any{k, v[k]})
 		}
 		return &QueryResult{Columns: []string{"field", "value"}, Rows: rows, Raw: res, Message: fmt.Sprint(res)}
+	case map[any]any:
+		type kv struct {
+			k string
+			v any
+		}
+		items := make([]kv, 0, len(v))
+		for k, val := range v {
+			items = append(items, kv{k: fmt.Sprint(k), v: val})
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].k < items[j].k })
+		rows := make([][]any, 0, len(items))
+		rawMap := make(map[string]any, len(items))
+		for _, it := range items {
+			val := fmt.Sprint(it.v)
+			if it.v == nil {
+				val = "(nil)"
+			}
+			rows = append(rows, []any{it.k, val})
+			rawMap[it.k] = it.v
+		}
+		return &QueryResult{Columns: []string{"field", "value"}, Rows: rows, Raw: rawMap, Message: fmt.Sprint(rawMap)}
 	case []any:
 		upper := strings.ToUpper(cmd)
-		if (upper == "HGETALL" || upper == "XINFO") && len(v) >= 2 && len(v)%2 == 0 {
-			rows := make([][]any, 0, len(v)/2)
-			for i := 0; i < len(v); i += 2 {
-				rows = append(rows, []any{fmt.Sprint(v[i]), fmt.Sprint(v[i+1])})
-			}
-			return &QueryResult{Columns: []string{"field", "value"}, Rows: rows, Raw: res, Message: fmt.Sprint(res)}
+		if (upper == "SCAN" || upper == "HSCAN" || upper == "SSCAN" || upper == "ZSCAN") && len(v) == 2 {
+			return normalizeRedisScanResult(upper, v[0], v[1])
+		}
+		if res := normalizeRedisSliceResult(upper, parts, v); res != nil {
+			return res
 		}
 		rows := make([][]any, 0, len(v))
 		for i, item := range v {
-			rows = append(rows, []any{i, fmt.Sprint(item)})
+			rows = append(rows, []any{i, formatRedisScalar(item)})
 		}
 		return &QueryResult{Columns: []string{"index", "value"}, Rows: rows, Raw: res, Message: fmt.Sprint(res)}
 	default:
 		return &QueryResult{Raw: res, Message: fmt.Sprint(res)}
+	}
+}
+
+func formatRedisScalar(v any) string {
+	if v == nil {
+		return "(nil)"
+	}
+	return fmt.Sprint(v)
+}
+
+func redisHasArg(parts []string, target string) bool {
+	for _, p := range parts[1:] {
+		if strings.EqualFold(p, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeRedisPairs(v []any, col1, col2 string) *QueryResult {
+	if len(v) == 0 {
+		return &QueryResult{Columns: []string{col1, col2}, Rows: [][]any{}, Raw: v, Message: "[]"}
+	}
+	// RESP3 may return nested pairs: [[k1, v1], [k2, v2], ...]
+	if first, ok := v[0].([]any); ok && len(first) == 2 {
+		rows := make([][]any, 0, len(v))
+		for _, item := range v {
+			if pair, ok := item.([]any); ok && len(pair) >= 2 {
+				rows = append(rows, []any{formatRedisScalar(pair[0]), formatRedisScalar(pair[1])})
+			} else {
+				rows = append(rows, []any{formatRedisScalar(item), ""})
+			}
+		}
+		return &QueryResult{Columns: []string{col1, col2}, Rows: rows, Raw: v, Message: fmt.Sprint(v)}
+	}
+	// RESP2 flat pairs: [k1, v1, k2, v2, ...]
+	if len(v)%2 == 0 {
+		rows := make([][]any, 0, len(v)/2)
+		for i := 0; i < len(v); i += 2 {
+			rows = append(rows, []any{formatRedisScalar(v[i]), formatRedisScalar(v[i+1])})
+		}
+		return &QueryResult{Columns: []string{col1, col2}, Rows: rows, Raw: v, Message: fmt.Sprint(v)}
+	}
+	return nil
+}
+
+func normalizeRedisMappedArgs(keys []string, vals []any, col1, col2 string) *QueryResult {
+	rows := make([][]any, 0, len(vals))
+	for i, item := range vals {
+		k := fmt.Sprint(i)
+		if i < len(keys) {
+			k = keys[i]
+		}
+		rows = append(rows, []any{k, formatRedisScalar(item)})
+	}
+	return &QueryResult{Columns: []string{col1, col2}, Rows: rows, Raw: vals, Message: fmt.Sprint(vals)}
+}
+
+func normalizeRedisSliceResult(upper string, parts []string, v []any) *QueryResult {
+	switch upper {
+	case "MGET":
+		if len(parts) > 1 {
+			return normalizeRedisMappedArgs(parts[1:], v, "key", "value")
+		}
+	case "HMGET":
+		if len(parts) > 2 {
+			return normalizeRedisMappedArgs(parts[2:], v, "field", "value")
+		}
+	case "ZMSCORE":
+		if len(parts) > 2 {
+			return normalizeRedisMappedArgs(parts[2:], v, "member", "score")
+		}
+	case "SMISMEMBER":
+		if len(parts) > 2 {
+			return normalizeRedisMappedArgs(parts[2:], v, "member", "exists")
+		}
+	case "GEOHASH":
+		if len(parts) > 2 {
+			return normalizeRedisMappedArgs(parts[2:], v, "member", "geohash")
+		}
+	case "GEOPOS":
+		if len(parts) > 2 {
+			members := parts[2:]
+			rows := make([][]any, 0, len(v))
+			for i, item := range v {
+				m := fmt.Sprint(i)
+				if i < len(members) {
+					m = members[i]
+				}
+				if coords, ok := item.([]any); ok && len(coords) >= 2 {
+					rows = append(rows, []any{m, formatRedisScalar(coords[0]), formatRedisScalar(coords[1])})
+				} else {
+					rows = append(rows, []any{m, "(nil)", "(nil)"})
+				}
+			}
+			return &QueryResult{Columns: []string{"member", "longitude", "latitude"}, Rows: rows, Raw: v, Message: fmt.Sprint(v)}
+		}
+	case "HGETALL", "XINFO":
+		return normalizeRedisPairs(v, "field", "value")
+	case "HRANDFIELD":
+		if redisHasArg(parts, "WITHVALUES") {
+			return normalizeRedisPairs(v, "field", "value")
+		}
+	case "ZPOPMIN", "ZPOPMAX":
+		return normalizeRedisPairs(v, "member", "score")
+	case "ZRANGE", "ZREVRANGE", "ZRANGEBYSCORE", "ZREVRANGEBYSCORE",
+		"ZRANGEBYLEX", "ZREVRANGEBYLEX", "ZRANDMEMBER", "ZDIFF", "ZINTER", "ZUNION":
+		if redisHasArg(parts, "WITHSCORES") {
+			return normalizeRedisPairs(v, "member", "score")
+		}
+	case "XRANGE", "XREVRANGE":
+		rows := make([][]any, 0, len(v))
+		for _, item := range v {
+			entry, ok := item.([]any)
+			if !ok || len(entry) < 2 {
+				continue
+			}
+			id := formatRedisScalar(entry[0])
+			fields := map[string]any{}
+			switch f := entry[1].(type) {
+			case []any:
+				for i := 0; i+1 < len(f); i += 2 {
+					fields[formatRedisScalar(f[i])] = f[i+1]
+				}
+			case map[any]any:
+				for k, val := range f {
+					fields[formatRedisScalar(k)] = val
+				}
+			case map[string]any:
+				fields = f
+			}
+			b, _ := json.Marshal(fields)
+			rows = append(rows, []any{id, string(b)})
+		}
+		return &QueryResult{Columns: []string{"id", "fields"}, Rows: rows, Raw: v, Message: fmt.Sprint(v)}
+	}
+	return nil
+}
+
+func normalizeRedisScanResult(upper string, cursorVal, listVal any) *QueryResult {
+	cursor := fmt.Sprint(cursorVal)
+	var items []any
+	if s, ok := listVal.([]any); ok {
+		items = s
+	}
+	raw := map[string]any{
+		"cursor": cursor,
+		"items":  items,
+	}
+	msg := fmt.Sprintf("cursor: %s", cursor)
+	switch upper {
+	case "HSCAN":
+		rows := make([][]any, 0, (len(items)+1)/2)
+		for i := 0; i < len(items); i += 2 {
+			val := ""
+			if i+1 < len(items) {
+				val = fmt.Sprint(items[i+1])
+			}
+			rows = append(rows, []any{fmt.Sprint(items[i]), val})
+		}
+		return &QueryResult{Columns: []string{"field", "value"}, Rows: rows, Raw: raw, Message: msg}
+	case "ZSCAN":
+		rows := make([][]any, 0, (len(items)+1)/2)
+		for i := 0; i < len(items); i += 2 {
+			score := ""
+			if i+1 < len(items) {
+				score = fmt.Sprint(items[i+1])
+			}
+			rows = append(rows, []any{fmt.Sprint(items[i]), score})
+		}
+		return &QueryResult{Columns: []string{"member", "score"}, Rows: rows, Raw: raw, Message: msg}
+	case "SSCAN":
+		rows := make([][]any, 0, len(items))
+		for i, item := range items {
+			rows = append(rows, []any{i, fmt.Sprint(item)})
+		}
+		return &QueryResult{Columns: []string{"index", "member"}, Rows: rows, Raw: raw, Message: msg}
+	default: // SCAN
+		rows := make([][]any, 0, len(items))
+		for i, item := range items {
+			rows = append(rows, []any{i, fmt.Sprint(item)})
+		}
+		return &QueryResult{Columns: []string{"index", "key"}, Rows: rows, Raw: raw, Message: msg}
 	}
 }
 

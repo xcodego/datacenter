@@ -7,7 +7,7 @@
     >
       <div class="logo-wrap">
         <el-icon :size="22"><Monitor /></el-icon>
-        <span v-if="!collapsed" class="logo-text">Datacenter</span>
+        <span v-if="!collapsed" class="logo-text">数据中心</span>
       </div>
       <el-menu
         :default-active="active"

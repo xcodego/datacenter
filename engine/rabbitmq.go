@@ -754,6 +754,11 @@ func (e *rabbitEngine) deleteQueue(ctx context.Context, req MutateRequest) (*Mut
 		return nil, fmt.Errorf("queue required")
 	}
 	vhost := e.resolveVHost(req)
+	// 删 queue 不得顺带删掉 exchange：auto_delete exchange 在失去最后一个 binding 时会被 broker 自动删，
+	// 先把这类 exchange 重建为 auto_delete=false 再删 queue。
+	if err := e.preserveAutoDeleteExchangesBeforeQueueDelete(ctx, vhost, queue); err != nil {
+		return nil, err
+	}
 	api := "/api/queues/" + mgmtPathEscape(vhost) + "/" + mgmtPathEscape(queue)
 	raw, code, err := e.mgmtDo(ctx, http.MethodDelete, api, nil)
 	if err != nil {
@@ -763,6 +768,123 @@ func (e *rabbitEngine) deleteQueue(ctx context.Context, req MutateRequest) (*Mut
 		return nil, fmt.Errorf("delete queue failed: HTTP %d: %s", code, strings.TrimSpace(string(raw)))
 	}
 	return &MutateResult{Affected: 1, Message: "queue deleted"}, nil
+}
+
+// preserveAutoDeleteExchangesBeforeQueueDelete 避免删 queue 触发 auto_delete exchange 被 broker 清掉。
+func (e *rabbitEngine) preserveAutoDeleteExchangesBeforeQueueDelete(ctx context.Context, vhost, queue string) error {
+	bindAPI := "/api/queues/" + mgmtPathEscape(vhost) + "/" + mgmtPathEscape(queue) + "/bindings"
+	raw, code, err := e.mgmtDo(ctx, http.MethodGet, bindAPI, nil)
+	if err != nil || code >= 300 {
+		return nil
+	}
+	var binds []map[string]any
+	if err := json.Unmarshal(raw, &binds); err != nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	for _, b := range binds {
+		src := strings.TrimSpace(fmt.Sprint(b["source"]))
+		if src == "" || strings.HasPrefix(src, "amq.") {
+			continue
+		}
+		if _, ok := seen[src]; ok {
+			continue
+		}
+		seen[src] = struct{}{}
+		if err := e.ensureExchangeSurvivesQueueDelete(ctx, vhost, src, queue); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *rabbitEngine) ensureExchangeSurvivesQueueDelete(ctx context.Context, vhost, exchange, dyingQueue string) error {
+	exAPI := "/api/exchanges/" + mgmtPathEscape(vhost) + "/" + mgmtPathEscape(exchange)
+	raw, code, err := e.mgmtDo(ctx, http.MethodGet, exAPI, nil)
+	if err != nil || code >= 300 {
+		return nil
+	}
+	var it map[string]any
+	if err := json.Unmarshal(raw, &it); err != nil {
+		return nil
+	}
+	autoDel, _ := it["auto_delete"].(bool)
+	if !autoDel {
+		return nil
+	}
+
+	bindAPI := exAPI + "/bindings/source"
+	bindRaw, bindCode, bindErr := e.mgmtDo(ctx, http.MethodGet, bindAPI, nil)
+	if bindErr != nil || bindCode >= 300 {
+		return nil
+	}
+	var binds []map[string]any
+	_ = json.Unmarshal(bindRaw, &binds)
+
+	others := make([]map[string]any, 0, len(binds))
+	for _, b := range binds {
+		dst := fmt.Sprint(b["destination"])
+		dstType := fmt.Sprint(b["destination_type"])
+		if dstType == "queue" && dst == dyingQueue {
+			continue
+		}
+		others = append(others, b)
+	}
+	if len(others) > 0 {
+		// 还有其它 binding，删本 queue 不会触发 exchange auto_delete
+		return nil
+	}
+
+	exType := strings.TrimSpace(fmt.Sprint(it["type"]))
+	if exType == "" {
+		exType = "direct"
+	}
+	durable, _ := it["durable"].(bool)
+	internal, _ := it["internal"].(bool)
+	args, _ := it["arguments"].(map[string]any)
+	if args == nil {
+		args = map[string]any{}
+	}
+
+	// 删 exchange 不会删 queue；再以 auto_delete=false 重建，保留 exchange 本体。
+	if _, delCode, delErr := e.mgmtDo(ctx, http.MethodDelete, exAPI, nil); delErr != nil {
+		return delErr
+	} else if delCode >= 300 && delCode != http.StatusNotFound {
+		return fmt.Errorf("preserve exchange %s: delete failed: HTTP %d", exchange, delCode)
+	}
+	putRaw, putCode, putErr := e.mgmtDo(ctx, http.MethodPut, exAPI, map[string]any{
+		"type":        exType,
+		"durable":     durable,
+		"auto_delete": false,
+		"internal":    internal,
+		"arguments":   args,
+	})
+	if putErr != nil {
+		return putErr
+	}
+	if putCode >= 300 {
+		return fmt.Errorf("preserve exchange %s: recreate failed: HTTP %d: %s", exchange, putCode, strings.TrimSpace(string(putRaw)))
+	}
+	for _, b := range others {
+		dst := fmt.Sprint(b["destination"])
+		dstType := fmt.Sprint(b["destination_type"])
+		rk := fmt.Sprint(b["routing_key"])
+		bargs, _ := b["arguments"].(map[string]any)
+		if bargs == nil {
+			bargs = map[string]any{}
+		}
+		destKind := "q"
+		if dstType == "exchange" {
+			destKind = "e"
+		}
+		api := fmt.Sprintf("/api/bindings/%s/e/%s/%s/%s",
+			mgmtPathEscape(vhost), mgmtPathEscape(exchange), destKind, mgmtPathEscape(dst))
+		_, _, _ = e.mgmtDo(ctx, http.MethodPost, api, map[string]any{
+			"routing_key": rk,
+			"arguments":   bargs,
+		})
+	}
+	return nil
 }
 
 func (e *rabbitEngine) purgeQueue(ctx context.Context, req MutateRequest) (*MutateResult, error) {
@@ -862,6 +984,7 @@ func (e *rabbitEngine) deleteExchange(ctx context.Context, req MutateRequest) (*
 	if exchange == "" {
 		return nil, fmt.Errorf("exchange name required")
 	}
+	// 只删 exchange（及其 binding），绝不删除同名或已绑定的 queue。
 	vhost := e.resolveVHost(req)
 	api := "/api/exchanges/" + mgmtPathEscape(vhost) + "/" + mgmtPathEscape(exchange)
 	raw, code, err := e.mgmtDo(ctx, http.MethodDelete, api, nil)

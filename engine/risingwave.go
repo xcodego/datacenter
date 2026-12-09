@@ -66,6 +66,27 @@ func pgQuoteIdent(s string) string {
 	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 }
 
+// rwDisplayType 把 information_schema.columns.data_type 的标准名映射回建表时使用的简写，
+// 例如 character varying → varchar，timestamp without time zone → timestamp。
+func rwDisplayType(typ string) string {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "character varying":
+		return "varchar"
+	case "character":
+		return "char"
+	case "timestamp without time zone":
+		return "timestamp"
+	case "timestamp with time zone":
+		return "timestamptz"
+	case "time without time zone":
+		return "time"
+	case "time with time zone":
+		return "timetz"
+	default:
+		return typ
+	}
+}
+
 func rwFormatCell(v any) string {
 	switch t := v.(type) {
 	case nil:
@@ -165,6 +186,7 @@ ORDER BY ordinal_position`, schema, objName)
 		if strings.EqualFold(nullable, "YES") {
 			nullFlag = "YES"
 		}
+		typ = rwDisplayType(typ)
 		nodes = append(nodes, BrowseNode{
 			ID: idPrefix + "." + col, Name: col, Kind: "column", Leaf: true,
 			Meta: map[string]any{

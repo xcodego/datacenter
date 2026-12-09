@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"datacenter/app"
 
@@ -60,6 +61,128 @@ func sqlValue(v any) any {
 	}
 }
 
+// unwrapSQLType 去掉 ClickHouse 的 Nullable(...) / LowCardinality(...) 包装，返回小写类型名。
+func unwrapSQLType(colType string) string {
+	ct := strings.ToLower(strings.TrimSpace(colType))
+	for {
+		switch {
+		case strings.HasPrefix(ct, "nullable(") && strings.HasSuffix(ct, ")"):
+			ct = strings.TrimSpace(ct[len("nullable(") : len(ct)-1])
+		case strings.HasPrefix(ct, "lowcardinality(") && strings.HasSuffix(ct, ")"):
+			ct = strings.TrimSpace(ct[len("lowcardinality(") : len(ct)-1])
+		default:
+			return ct
+		}
+	}
+}
+
+// sqlValueForCol 按下游目标列类型把上游 JSON 值转换成目标引擎可接受的值。
+// colType 来自下游表元数据（小写）；为空时退回通用 sqlValue。
+func sqlValueForCol(v any, dstTyp, colType string) any {
+	if v == nil {
+		return nil
+	}
+	base := sqlValue(v)
+	ct := unwrapSQLType(colType)
+	if ct == "" {
+		return base
+	}
+	switch {
+	case ct == "timestamp with time zone" || ct == "timestamptz":
+		if tm, ok := parseFlexibleTime(v); ok {
+			if tm.Nanosecond() > 0 {
+				return tm.Format("2006-01-02 15:04:05.000000-07:00")
+			}
+			return tm.Format("2006-01-02 15:04:05-07:00")
+		}
+		return base
+
+	case ct == "timestamp without time zone" || ct == "timestamp" || ct == "datetime" ||
+		strings.HasPrefix(ct, "datetime(") || strings.HasPrefix(ct, "datetime64("):
+		if tm, ok := parseFlexibleTime(v); ok {
+			lt := tm.In(time.Local)
+			if lt.Nanosecond() > 0 {
+				return lt.Format("2006-01-02 15:04:05.000000")
+			}
+			return lt.Format("2006-01-02 15:04:05")
+		}
+		return base
+
+	case ct == "date" || ct == "date32":
+		if tm, ok := parseFlexibleTime(v); ok {
+			return tm.In(time.Local).Format("2006-01-02")
+		}
+		return base
+
+	case ct == "boolean" || ct == "bool":
+		switch x := base.(type) {
+		case bool:
+			return x
+		case int64:
+			return x != 0
+		case uint64:
+			return x != 0
+		case float64:
+			return x != 0
+		case string:
+			s := strings.ToLower(strings.TrimSpace(x))
+			if s == "1" || s == "true" || s == "t" || s == "yes" {
+				return true
+			}
+			if s == "0" || s == "false" || s == "f" || s == "no" {
+				return false
+			}
+		}
+		return base
+
+	case ct == "bigint" || ct == "integer" || ct == "int" || ct == "smallint" || ct == "tinyint" ||
+		ct == "mediumint" || ct == "int8" || ct == "int16" || ct == "int32" || ct == "int64":
+		if s, ok := base.(string); ok {
+			if n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+				return n
+			}
+		}
+		return base
+
+	case ct == "uint8" || ct == "uint16" || ct == "uint32" || ct == "uint64":
+		if s, ok := base.(string); ok {
+			if u, err := strconv.ParseUint(strings.TrimSpace(s), 10, 64); err == nil {
+				return u
+			}
+		}
+		return base
+
+	case ct == "numeric" || ct == "decimal" || strings.HasPrefix(ct, "decimal("):
+		// RisingWave/PG numeric 用字符串可避免 float64 精度损失
+		if dstTyp == "risingwave" {
+			switch x := v.(type) {
+			case json.Number:
+				return x.String()
+			}
+		}
+		return base
+
+	case ct == "real" || ct == "double precision" || ct == "float" || ct == "double" ||
+		ct == "float32" || ct == "float64":
+		if s, ok := base.(string); ok {
+			if f, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+				return f
+			}
+		}
+		return base
+
+	case ct == "varchar" || ct == "character varying" || ct == "text" || ct == "char" ||
+		ct == "character" || ct == "string" || strings.HasPrefix(ct, "fixedstring("):
+		switch x := base.(type) {
+		case string:
+			return x
+		default:
+			return fmt.Sprint(x)
+		}
+	}
+	return base
+}
+
 // writeSQLUpsert 一条多值 INSERT 写出。
 // mysql/tidb：ON DUPLICATE KEY UPDATE；doris（Unique Key）/ clickhouse（ReplacingMergeTree）/
 // risingwave（主键表默认 ON CONFLICT OVERWRITE）同键直接 INSERT 由表引擎覆盖。
@@ -103,7 +226,7 @@ func writeSQLUpsert(ctx context.Context, cfg writerCfg, t *target, cols []string
 				b.WriteByte(',')
 			}
 			b.WriteString(ph(len(args) + 1))
-			args = append(args, sqlValue(r[c]))
+			args = append(args, sqlValueForCol(r[c], t.typ, cfg.ColTypes[strings.ToLower(c)]))
 		}
 		b.WriteByte(')')
 	}
@@ -159,7 +282,7 @@ func writeSQLDeletes(ctx context.Context, cfg writerCfg, t *target, rows []row) 
 				b.WriteByte(',')
 			}
 			b.WriteString(ph(len(args) + 1))
-			args = append(args, sqlValue(r[uids[0]]))
+			args = append(args, sqlValueForCol(r[uids[0]], t.typ, cfg.ColTypes[strings.ToLower(uids[0])]))
 		}
 		b.WriteByte(')')
 	} else {
@@ -176,7 +299,7 @@ func writeSQLDeletes(ctx context.Context, cfg writerCfg, t *target, rows []row) 
 				b.WriteString(quoteIdent(t.typ, id))
 				b.WriteByte('=')
 				b.WriteString(ph(len(args) + 1))
-				args = append(args, sqlValue(r[id]))
+				args = append(args, sqlValueForCol(r[id], t.typ, cfg.ColTypes[strings.ToLower(id)]))
 			}
 			b.WriteByte(')')
 		}

@@ -246,6 +246,10 @@
           <el-descriptions-item label="Consumer" :span="2">{{ viewDownRow.consumer || '-' }}</el-descriptions-item>
           <el-descriptions-item label="Offset">{{ viewDownRow.offset || '-' }}</el-descriptions-item>
           <el-descriptions-item label="Key">{{ viewDownRow.key || '-' }}</el-descriptions-item>
+          <el-descriptions-item
+            v-if="viewDownDstType === 'redis' || viewDownDstType === 'redis_cluster'"
+            label="Key 类型"
+          >{{ viewDownRow.key_type || 'string' }}</el-descriptions-item>
           <el-descriptions-item label="Enable Delete">
             <el-tag size="small" :type="viewDownRow.enable_delete ? 'danger' : 'info'">
               {{ viewDownRow.enable_delete ? 'on' : 'off' }}
@@ -567,7 +571,14 @@
           </el-select>
         </el-form-item>
         <el-form-item v-if="downDstKeyAllowed" label="Key 模板" :required="downDstKeyRequired">
-          <el-input v-model="downForm.key_template" :placeholder="downDstKeyPlaceholder" />
+          <div v-if="downDstKeyRequired" style="display:flex;gap:8px;width:100%">
+            <el-input v-model="downForm.key_template" :placeholder="downDstKeyPlaceholder" style="flex:1" />
+            <el-select v-model="downForm.key_type" style="width:120px" placeholder="Key 类型">
+              <el-option label="string" value="string" />
+              <el-option label="hash" value="hash" />
+            </el-select>
+          </div>
+          <el-input v-else v-model="downForm.key_template" :placeholder="downDstKeyPlaceholder" />
         </el-form-item>
         <el-form-item label="Enable Delete">
           <el-switch v-model="downForm.enable_delete" active-text="on" inactive-text="off" />
@@ -699,6 +710,7 @@ type DownstreamItem = {
   consumer: string
   offset: string
   key: string
+  key_type?: string
   enable_delete: boolean
   topic_partitions?: number
   topic_replication?: number
@@ -803,6 +815,7 @@ type CreateDownDraft = {
   dst_table: string
   offset: string
   key_template: string
+  key_type?: string
   enable_delete: boolean
   topic_partitions?: number
   topic_replication?: number
@@ -818,6 +831,7 @@ const downForm = reactive({
   dst_table: '',
   offset: 'earliest',
   key_template: '',
+  key_type: 'string',
   enable_delete: false,
   topic_partitions: 1,
   topic_replication: 1,
@@ -1055,6 +1069,7 @@ function onSrcEngineChange() {
 function onDownDstEngineChange() {
   downForm.dst_table = ''
   downForm.key_template = ''
+  downForm.key_type = 'string'
   downDstObjects.value = []
   if (downForm.dst_engine && downDstNeedsTable.value && downDstType.value !== 'kafka') void loadDownDstObjects()
 }
@@ -1085,6 +1100,7 @@ function resetDownForm() {
     dst_table: '',
     offset: 'earliest',
     key_template: '',
+    key_type: 'string',
     enable_delete: false,
     topic_partitions: 1,
     topic_replication: 1,
@@ -1148,6 +1164,9 @@ function buildDownstreamFromForm(existingNames: string[]): CreateDownDraft | nul
     offset,
     key_template: downForm.key_template.trim(),
     enable_delete: downForm.enable_delete,
+  }
+  if (downDstKeyRequired.value) {
+    payload.key_type = downForm.key_type || 'string'
   }
   if (downDstType.value === 'kafka') {
     payload.topic_partitions = downForm.topic_partitions

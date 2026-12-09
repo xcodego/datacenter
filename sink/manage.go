@@ -30,6 +30,7 @@ type DownstreamItem struct {
 	Consumer         string `json:"consumer"`
 	Offset           string `json:"offset"`
 	Key              string `json:"key"`
+	KeyType          string `json:"key_type,omitempty"`
 	EnableDelete     bool   `json:"enable_delete"`
 	TopicPartitions  int    `json:"topic_partitions"`
 	TopicReplication int    `json:"topic_replication"`
@@ -88,6 +89,7 @@ func List(ctx context.Context) ([]Item, error) {
 				Consumer:         app.SinkDownstreamConsumerGroup(c.Name, d.Name),
 				Offset:           d.Offset,
 				Key:              d.KeyTemplate,
+				KeyType:          d.KeyType,
 				EnableDelete:     d.EnableDelete,
 				TopicPartitions:  dp,
 				TopicReplication: dr,
@@ -126,6 +128,7 @@ type DownstreamRequest struct {
 	DstTable         string `json:"dst_table"`
 	Offset           string `json:"offset"`
 	KeyTemplate      string `json:"key_template"`
+	KeyType          string `json:"key_type,omitempty"`
 	EnableDelete     bool   `json:"enable_delete"`
 	TopicPartitions  int    `json:"topic_partitions"`
 	TopicReplication int    `json:"topic_replication"`
@@ -404,6 +407,9 @@ func validateDownstreamRequest(ctx context.Context, r *engine.Registry, cols []s
 	if keyTmpl != "" && !keyAllowed(dstType) {
 		return fmt.Errorf("key_template is not supported for destination type %q", dstType)
 	}
+	if _, err := normalizeRedisKeyType(dstType, req.KeyType); err != nil {
+		return err
+	}
 	if t.kafka != nil && strings.HasPrefix(dstTable, "__") {
 		return fmt.Errorf("internal kafka topic is not allowed")
 	}
@@ -442,6 +448,10 @@ func addDownstreamLocked(ctx context.Context, r *engine.Registry, sink app.SinkC
 	}
 	if !needsTable(dstType) {
 		dstTable = ""
+	}
+	keyType, err := normalizeRedisKeyType(dstType, req.KeyType)
+	if err != nil {
+		return app.SinkDownstream{}, err
 	}
 
 	topicParts, topicRepl := 0, 0
@@ -492,6 +502,7 @@ func addDownstreamLocked(ctx context.Context, r *engine.Registry, sink app.SinkC
 		DstTable:         dstTable,
 		Offset:           offsetSpec,
 		KeyTemplate:      keyTmpl,
+		KeyType:          keyType,
 		EnableDelete:     req.EnableDelete,
 		BatchSize:        sink.BatchSize, // 与投射共用 sink 级批次参数
 		BatchMS:          sink.BatchMS,
@@ -1077,6 +1088,7 @@ func Export(ctx context.Context) (ExportBundle, error) {
 				DstTable:         d.DstTable,
 				Offset:           d.Offset,
 				KeyTemplate:      d.KeyTemplate,
+				KeyType:          d.KeyType,
 				EnableDelete:     d.EnableDelete,
 				TopicPartitions:  dp,
 				TopicReplication: dr,

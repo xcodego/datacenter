@@ -160,21 +160,21 @@ func checkRequiredCols(cols []string, uniqueID string) error {
 	return nil
 }
 
-// keyTemplateFields 提取 {.field} 占位符中的字段路径。
+// keyTemplateFields 提取 {.field} 占位符中的字段路径（支持外层字面量 {} 如 user:{{.id}}）。
 func keyTemplateFields(tmpl string) []string {
 	var out []string
 	for i := 0; i < len(tmpl); {
-		if tmpl[i] != '{' {
+		if tmpl[i] != '{' || i+1 >= len(tmpl) || tmpl[i+1] != '.' {
 			i++
 			continue
 		}
-		j := strings.IndexByte(tmpl[i:], '}')
+		j := strings.IndexByte(tmpl[i+2:], '}')
 		if j < 0 {
 			break
 		}
-		j += i
-		if ph := tmpl[i+1 : j]; strings.HasPrefix(ph, ".") {
-			out = append(out, ph[1:])
+		j += i + 2
+		if path := tmpl[i+2 : j]; path != "" {
+			out = append(out, path)
 		}
 		i = j + 1
 	}
@@ -273,6 +273,19 @@ func splitQualified(name string) (schema, table string) {
 }
 
 func sqlTableColumns(ctx context.Context, t *target, table string) (map[string]struct{}, error) {
+	colTypes, err := sqlTableColumnTypes(ctx, t, table)
+	if err != nil {
+		return nil, err
+	}
+	have := make(map[string]struct{}, len(colTypes))
+	for k := range colTypes {
+		have[k] = struct{}{}
+	}
+	return have, nil
+}
+
+// sqlTableColumnTypes 查询 SQL 目标表的列类型映射（小写列名 → 小写类型名）。
+func sqlTableColumnTypes(ctx context.Context, t *target, table string) (map[string]string, error) {
 	schema, tbl := splitQualified(table)
 	if schema == "" && t.typ != "risingwave" {
 		schema = t.sql.DataSource().Database
@@ -281,24 +294,24 @@ func sqlTableColumns(ctx context.Context, t *target, table string) (map[string]s
 	var args []any
 	switch t.typ {
 	case "risingwave":
-		q = `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1`
+		q = `SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1`
 		args = []any{tbl}
 		if schema != "" {
-			q = `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2`
+			q = `SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2`
 			args = []any{schema, tbl}
 		}
 	case "clickhouse":
-		q = `SELECT name FROM system.columns WHERE database = currentDatabase() AND table = ?`
+		q = `SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = ?`
 		args = []any{tbl}
 		if schema != "" {
-			q = `SELECT name FROM system.columns WHERE database = ? AND table = ?`
+			q = `SELECT name, type FROM system.columns WHERE database = ? AND table = ?`
 			args = []any{schema, tbl}
 		}
 	default: // mysql / tidb / doris
-		q = `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`
+		q = `SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`
 		args = []any{tbl}
 		if schema != "" {
-			q = `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`
+			q = `SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`
 			args = []any{schema, tbl}
 		}
 	}
@@ -307,13 +320,13 @@ func sqlTableColumns(ctx context.Context, t *target, table string) (map[string]s
 		return nil, fmt.Errorf("read columns on %s: %w", t.name, err)
 	}
 	defer rows.Close()
-	have := map[string]struct{}{}
+	have := map[string]string{}
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var name, dataType string
+		if err := rows.Scan(&name, &dataType); err != nil {
 			return nil, fmt.Errorf("read columns on %s: %w", t.name, err)
 		}
-		have[strings.ToLower(name)] = struct{}{}
+		have[strings.ToLower(name)] = strings.ToLower(strings.TrimSpace(dataType))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read columns on %s: %w", t.name, err)
