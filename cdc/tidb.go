@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -82,9 +83,9 @@ func runTiDBCDC(ctx context.Context, stopping <-chan struct{}, cfg app.CDCConfig
 			Topic:             cfg.SrcTopic,
 			Dialer:            src.KafkaDialer(),
 			MinBytes:          1,
-			MaxBytes:          10e6,
-			MaxWait:           500 * time.Millisecond,
-			QueueCapacity:     1024,
+			MaxBytes:          32e6,
+			MaxWait:           200 * time.Millisecond,
+			QueueCapacity:     4096,
 			CommitInterval:    time.Second,
 			StartOffset:       startOffset,
 			HeartbeatInterval: 3 * time.Second,
@@ -200,7 +201,7 @@ func tidbConsumeLoop(
 	updateCP func(string),
 ) error {
 	const (
-		flushEveryN = 200
+		flushEveryN = 2000
 		flushEveryD = 50 * time.Millisecond
 	)
 	var (
@@ -215,6 +216,22 @@ func tidbConsumeLoop(
 			putCanalRow(ev.After)
 		}
 	}
+	latestPerPartition := func(msgs []kafka.Message) []kafka.Message {
+		if len(msgs) <= 1 {
+			return msgs
+		}
+		latest := make(map[int]kafka.Message, 4)
+		for _, m := range msgs {
+			if cur, ok := latest[m.Partition]; !ok || m.Offset > cur.Offset {
+				latest[m.Partition] = m
+			}
+		}
+		res := make([]kafka.Message, 0, len(latest))
+		for _, m := range latest {
+			res = append(res, m)
+		}
+		return res
+	}
 	flush := func(force bool) error {
 		if len(outMsgs) == 0 {
 			return nil
@@ -225,8 +242,9 @@ func tidbConsumeLoop(
 		if err := publishMessages(ctx, stopping, w, outMsgs); err != nil {
 			return err
 		}
+		commitMsgs := latestPerPartition(srcMsgs)
 		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		err := reader.CommitMessages(cctx, srcMsgs...)
+		err := reader.CommitMessages(cctx, commitMsgs...)
 		ccancel()
 		if err != nil {
 			return fmt.Errorf("commit: %w", err)
@@ -243,32 +261,29 @@ func tidbConsumeLoop(
 			// 已读未写缓冲直接丢弃，重启靠重放；在途 write 由 publishMessages 自行等完。
 			return nil
 		}
-		// Prefer non-blocking fill while we already have a batch; else wait for the next message.
+		// Fill up to flushEveryN until pendingSince+flushEveryD; else wait for the next message.
 		var (
 			msg kafka.Message
 			err error
 		)
-		if len(outMsgs) == 0 {
-			readCtx, cancel := eventWait(ctx, stopping)
-			msg, err = reader.FetchMessage(readCtx)
-			cancel()
-		} else {
-			readCtx, cancel := context.WithTimeout(ctx, time.Millisecond)
-			msg, err = reader.FetchMessage(readCtx)
-			cancel()
-			if err != nil {
-				if shouldStop(ctx, stopping) {
-					return nil
-				}
+		readCtx, cancel := eventWait(ctx, stopping)
+		if len(outMsgs) > 0 {
+			var dcancel context.CancelFunc
+			readCtx, dcancel = context.WithDeadline(readCtx, pendingSince.Add(flushEveryD))
+			prev := cancel
+			cancel = func() { dcancel(); prev() }
+		}
+		msg, err = reader.FetchMessage(readCtx)
+		cancel()
+		if err != nil {
+			if shouldStop(ctx, stopping) {
+				return nil
+			}
+			if len(outMsgs) > 0 && errors.Is(err, context.DeadlineExceeded) {
 				if err := flush(true); err != nil {
 					return err
 				}
 				continue
-			}
-		}
-		if err != nil {
-			if shouldStop(ctx, stopping) {
-				return nil
 			}
 			if err := flush(true); err != nil {
 				return err

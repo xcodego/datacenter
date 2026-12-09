@@ -48,8 +48,8 @@ func newRisingWave(name string, ds app.DataSource) (*risingwaveEngine, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(5)
-	db.SetMaxIdleConns(2)
+	db.SetMaxOpenConns(16)
+	db.SetMaxIdleConns(8)
 	return &risingwaveEngine{name: name, ds: ds, db: db, info: ds.MaskedInfo()}, nil
 }
 

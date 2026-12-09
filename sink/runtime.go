@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -375,8 +376,9 @@ func runProjectOnce(ctx context.Context, stopping <-chan struct{}, cfg app.SinkC
 		Topic:             cfg.SrcTopic,
 		Dialer:            src.KafkaDialer(),
 		MinBytes:          1,
-		MaxBytes:          10e6,
-		MaxWait:           500 * time.Millisecond,
+		MaxBytes:          32e6,
+		MaxWait:           200 * time.Millisecond,
+		QueueCapacity:     8192,
 		CommitInterval:    time.Second,
 		StartOffset:       kafka.FirstOffset,
 		HeartbeatInterval: 3 * time.Second,
@@ -401,6 +403,37 @@ func runProjectOnce(ctx context.Context, stopping <-chan struct{}, cfg app.SinkC
 	if batchWait < time.Millisecond {
 		batchWait = 1000 * time.Millisecond
 	}
+	uniqueIDs := parseUniqueIDs(cfg.UniqueID)
+
+	projectSlice := func(msgs []kafka.Message) ([]kafka.Message, error) {
+		out := make([]kafka.Message, 0, len(msgs))
+		for _, m := range msgs {
+			in, err := buildInput(m)
+			if err != nil {
+				return nil, fmt.Errorf("build input (partition %d offset %d): %w", m.Partition, m.Offset, err)
+			}
+			res, err := plan.Run(in)
+			if err != nil {
+				return nil, fmt.Errorf("jsonsql (partition %d offset %d): %w", m.Partition, m.Offset, err)
+			}
+			parsed, err := parseJSONRows(res)
+			if err != nil {
+				return nil, err
+			}
+			for _, r := range parsed {
+				val, err := json.Marshal(r)
+				if err != nil {
+					return nil, err
+				}
+				msg := kafka.Message{Value: val}
+				if k := uniqueKey(r, uniqueIDs); k != "" {
+					msg.Key = []byte(k)
+				}
+				out = append(out, msg)
+			}
+		}
+		return out, nil
+	}
 
 	var (
 		buf      []kafka.Message
@@ -411,30 +444,47 @@ func runProjectOnce(ctx context.Context, stopping <-chan struct{}, cfg app.SinkC
 		if len(buf) == 0 {
 			return nil
 		}
-		outMsgs := make([]kafka.Message, 0, len(buf))
-		for _, m := range buf {
-			in, err := buildInput(m)
-			if err != nil {
-				return fmt.Errorf("build input (partition %d offset %d): %w", m.Partition, m.Offset, err)
-			}
-			out, err := plan.Run(in)
-			if err != nil {
-				return fmt.Errorf("jsonsql (partition %d offset %d): %w", m.Partition, m.Offset, err)
-			}
-			parsed, err := parseJSONRows(out)
+		var (
+			outMsgs []kafka.Message
+			err     error
+		)
+		const projWorkers = 4
+		if len(buf) < 64 {
+			outMsgs, err = projectSlice(buf)
 			if err != nil {
 				return err
 			}
-			for _, r := range parsed {
-				val, err := json.Marshal(r)
-				if err != nil {
-					return err
+		} else {
+			segs := make([][]kafka.Message, projWorkers)
+			errs := make([]error, projWorkers)
+			chunk := (len(buf) + projWorkers - 1) / projWorkers
+			var wg sync.WaitGroup
+			for w := 0; w < projWorkers; w++ {
+				start := w * chunk
+				if start >= len(buf) {
+					break
 				}
-				msg := kafka.Message{Value: val}
-				if k := uniqueKey(r, parseUniqueIDs(cfg.UniqueID)); k != "" {
-					msg.Key = []byte(k)
+				end := start + chunk
+				if end > len(buf) {
+					end = len(buf)
 				}
-				outMsgs = append(outMsgs, msg)
+				wg.Add(1)
+				go func(idx, s, e int) {
+					defer wg.Done()
+					segs[idx], errs[idx] = projectSlice(buf[s:e])
+				}(w, start, end)
+			}
+			wg.Wait()
+			total := 0
+			for i := range segs {
+				if errs[i] != nil {
+					return errs[i]
+				}
+				total += len(segs[i])
+			}
+			outMsgs = make([]kafka.Message, 0, total)
+			for _, seg := range segs {
+				outMsgs = append(outMsgs, seg...)
 			}
 		}
 		if len(outMsgs) > 0 {
@@ -444,8 +494,9 @@ func runProjectOnce(ctx context.Context, stopping <-chan struct{}, cfg app.SinkC
 				return err
 			}
 		}
+		commitMsgs := latestPerPartition(buf)
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		err := reader.CommitMessages(cctx, buf...)
+		err = reader.CommitMessages(cctx, commitMsgs...)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("commit: %w", err)
@@ -508,6 +559,10 @@ func runDownstreamOnce(ctx context.Context, stopping <-chan struct{}, sink app.S
 		}
 		kw = newKafkaWriter(t.kafka, ds.DstTable)
 	}
+	var rp *rabbitPublisher
+	if t.rabbit != nil {
+		rp = newRabbitPublisher(t.rabbit)
+	}
 
 	outTopic := app.SinkOutputTopic(sink.Name)
 	reader := kafka.NewReader(kafka.ReaderConfig{
@@ -516,8 +571,9 @@ func runDownstreamOnce(ctx context.Context, stopping <-chan struct{}, sink app.S
 		Topic:             outTopic,
 		Dialer:            src.KafkaDialer(),
 		MinBytes:          1,
-		MaxBytes:          10e6,
-		MaxWait:           500 * time.Millisecond,
+		MaxBytes:          32e6,
+		MaxWait:           200 * time.Millisecond,
+		QueueCapacity:     8192,
 		CommitInterval:    time.Second,
 		StartOffset:       kafka.FirstOffset,
 		HeartbeatInterval: 3 * time.Second,
@@ -530,6 +586,9 @@ func runDownstreamOnce(ctx context.Context, stopping <-chan struct{}, sink app.S
 				app.Logger.Warn("sink downstream kafka writer close",
 					zap.String("sink", sink.Name), zap.String("downstream", ds.Name), zap.Error(err))
 			}
+		}
+		if rp != nil {
+			rp.Close()
 		}
 		// 必须等 reader 真正离开消费组，否则随后 DeleteGroups 会报 Non Empty Group。
 		if err := reader.Close(); err != nil {
@@ -565,11 +624,12 @@ func runDownstreamOnce(ctx context.Context, stopping <-chan struct{}, sink app.S
 			}
 			rows = append(rows, parsed...)
 		}
-		if err := writeBatch(ctx, stopping, wcfg, t, cols, rows, kw); err != nil {
+		if err := writeBatch(ctx, stopping, wcfg, t, cols, rows, kw, rp); err != nil {
 			return err
 		}
+		commitMsgs := latestPerPartition(buf)
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		err := reader.CommitMessages(cctx, buf...)
+		err := reader.CommitMessages(cctx, commitMsgs...)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("commit: %w", err)
@@ -646,29 +706,63 @@ func parseProjectedMessage(msg kafka.Message) ([]row, error) {
 	return parseJSONRows(msg.Value)
 }
 
-// buildInput 构造 jsonsql 输入：value 为 object 时以其为根并附 _key/_partition/_offset/_topic；
-// 否则原文放在 _value。
+// latestPerPartition 从批次消息中提取每个 partition offset 最大的消息，减少 CommitMessages 开销。
+func latestPerPartition(msgs []kafka.Message) []kafka.Message {
+	if len(msgs) <= 1 {
+		return msgs
+	}
+	latest := make(map[int]kafka.Message, 4)
+	for _, m := range msgs {
+		if cur, ok := latest[m.Partition]; !ok || m.Offset > cur.Offset {
+			latest[m.Partition] = m
+		}
+	}
+	out := make([]kafka.Message, 0, len(latest))
+	for _, m := range latest {
+		out = append(out, m)
+	}
+	return out
+}
+
+// buildInput 构造 jsonsql 输入：value 为 object 时直接尾部拼接 _key/_partition/_offset/_topic，
+// 避免每条消息反序列化再序列化 map；否则原文放在 _value。
 func buildInput(msg kafka.Message) ([]byte, error) {
+	val := bytes.TrimSpace(msg.Value)
+	if len(val) >= 2 && val[0] == '{' && val[len(val)-1] == '}' {
+		inner := bytes.TrimSpace(val[1 : len(val)-1])
+		keyJSON, err := json.Marshal(string(msg.Key))
+		if err != nil {
+			return nil, err
+		}
+		topicJSON, err := json.Marshal(msg.Topic)
+		if err != nil {
+			return nil, err
+		}
+		var b bytes.Buffer
+		b.Grow(len(val) + len(keyJSON) + len(topicJSON) + 64)
+		b.WriteByte('{')
+		if len(inner) > 0 {
+			b.Write(inner)
+			b.WriteByte(',')
+		}
+		b.WriteString(`"_key":`)
+		b.Write(keyJSON)
+		b.WriteString(`,"_partition":`)
+		b.WriteString(strconv.Itoa(msg.Partition))
+		b.WriteString(`,"_offset":`)
+		b.WriteString(strconv.FormatInt(msg.Offset, 10))
+		b.WriteString(`,"_topic":`)
+		b.Write(topicJSON)
+		b.WriteByte('}')
+		return b.Bytes(), nil
+	}
 	meta := map[string]any{
 		"_key":       string(msg.Key),
 		"_partition": msg.Partition,
 		"_offset":    msg.Offset,
 		"_topic":     msg.Topic,
+		"_value":     string(msg.Value),
 	}
-	val := bytes.TrimSpace(msg.Value)
-	if len(val) > 0 && val[0] == '{' {
-		var obj map[string]any
-		dec := json.NewDecoder(bytes.NewReader(val))
-		dec.UseNumber()
-		if err := dec.Decode(&obj); err != nil {
-			return nil, err
-		}
-		for k, v := range meta {
-			obj[k] = v
-		}
-		return json.Marshal(obj)
-	}
-	meta["_value"] = string(msg.Value)
 	return json.Marshal(meta)
 }
 

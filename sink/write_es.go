@@ -23,6 +23,7 @@ func writeES(ctx context.Context, cfg writerCfg, t *target, cols []string, inser
 		return err
 	}
 	var buf bytes.Buffer
+	buf.Grow(len(inserts)*160 + len(updates)*192 + len(deletes)*96)
 	encLine := func(meta, doc map[string]any) error {
 		mb, err := json.Marshal(meta)
 		if err != nil {
@@ -81,7 +82,7 @@ func writeES(ctx context.Context, cfg writerCfg, t *target, cols []string, inser
 		return nil
 	}
 	c := t.es.ESClient()
-	res, err := c.Bulk(bytes.NewReader(buf.Bytes()), c.Bulk.WithContext(ctx), c.Bulk.WithRefresh("true"))
+	res, err := c.Bulk(bytes.NewReader(buf.Bytes()), c.Bulk.WithContext(ctx))
 	if err != nil {
 		return fmt.Errorf("sink es bulk on %s: %w", t.name, err)
 	}

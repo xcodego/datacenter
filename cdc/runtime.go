@@ -224,7 +224,7 @@ type event struct {
 }
 
 const (
-	kafkaWriteChunk = 500
+	kafkaWriteChunk = 2000
 	kafkaWriteWait  = 30 * time.Second
 )
 

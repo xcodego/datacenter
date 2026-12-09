@@ -26,6 +26,7 @@ func newMySQLFamily(name string, ds app.DataSource) (*mysqlFamily, error) {
 	q := url.Values{}
 	q.Set("parseTime", "true")
 	q.Set("charset", "utf8mb4")
+	q.Set("interpolateParams", "true")
 	tlsCfg, err := ds.BuildTLSConfig()
 	if err != nil {
 		return nil, err
@@ -43,8 +44,8 @@ func newMySQLFamily(name string, ds app.DataSource) (*mysqlFamily, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(5)
-	db.SetMaxIdleConns(2)
+	db.SetMaxOpenConns(16)
+	db.SetMaxIdleConns(8)
 	e := &mysqlFamily{name: name, typ: ds.Type, ds: ds, db: db, info: ds.MaskedInfo()}
 	return e, nil
 }
