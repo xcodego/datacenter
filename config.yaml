@@ -1,4 +1,5 @@
 port: 3206
+meta: ./meta.db
 
 # 所有引擎通用 TLS（可选，默认关闭）:
 #   tls:

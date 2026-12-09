@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,15 +60,24 @@ func Init(ctx context.Context) error {
 		if cfg.Port == 0 {
 			cfg.Port = 3206
 		}
+		cfg.Meta = strings.TrimSpace(cfg.Meta)
+		if cfg.Meta == "" {
+			cfg.Meta = "./meta.db"
+		}
 		if err := cfg.ValidateEngines(); err != nil {
 			return fmt.Errorf("config engines: %w", err)
 		}
 		Cfg = &cfg
-		Logger.Info("config loaded", zap.Int("port", Cfg.Port), zap.Int("engines", len(Cfg.EngineList())))
+		Logger.Info("config loaded", zap.Int("port", Cfg.Port), zap.String("meta", Cfg.Meta), zap.Int("engines", len(Cfg.EngineList())))
 	}
 
 	{
-		db, err := sql.Open("sqlite", "./meta.db")
+		if dir := filepath.Dir(Cfg.Meta); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return fmt.Errorf("create meta dir %q: %w", dir, err)
+			}
+		}
+		db, err := sql.Open("sqlite", Cfg.Meta)
 		if err != nil {
 			return err
 		}

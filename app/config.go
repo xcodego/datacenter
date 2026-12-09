@@ -74,6 +74,7 @@ func (d DataSource) Addrs() []string {
 // Config is the root config.yaml structure.
 type Config struct {
 	Port    int          `yaml:"port"`
+	Meta    string       `yaml:"meta"`
 	Engines []DataSource `yaml:"engines"`
 }
 
