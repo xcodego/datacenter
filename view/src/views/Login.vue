@@ -1,7 +1,7 @@
 <template>
   <div class="login-page">
     <div class="login-card">
-      <h2>Datacenter</h2>
+      <h2>数据中心</h2>
       <el-form :model="form" @submit.prevent="submit">
         <el-form-item>
           <el-input v-model="form.username" placeholder="用户名" prefix-icon="User" />
