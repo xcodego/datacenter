@@ -188,17 +188,17 @@ func (e *mysqlFamily) browseDorisMViews(ctx context.Context, dbName string) (*Br
 		nodes = append(nodes, BrowseNode{
 			ID: dbName + ".mv." + name, Name: name, Kind: "materialized_view", Leaf: true,
 			Meta: map[string]any{
-				"database":              dbName,
-				"Id":                    asString(id),
-				"JobName":               job,
-				"State":                 state,
-				"SchemaChangeDetail":    scDetail,
-				"RefreshState":          refreshState,
-				"RefreshInfo":           refreshInfo,
-				"QuerySql":              querySQL,
-				"MvProperties":          props,
-				"MvPartitionInfo":       partInfo,
-				"SyncWithBaseTables":    asString(sync),
+				"database":           dbName,
+				"Id":                 asString(id),
+				"JobName":            job,
+				"State":              state,
+				"SchemaChangeDetail": scDetail,
+				"RefreshState":       refreshState,
+				"RefreshInfo":        refreshInfo,
+				"QuerySql":           querySQL,
+				"MvProperties":       props,
+				"MvPartitionInfo":    partInfo,
+				"SyncWithBaseTables": asString(sync),
 			},
 		})
 	}
