@@ -26,9 +26,26 @@ import { ws } from '@/ws'
 
 const router = useRouter()
 const loading = ref(false)
+const SAVED_LOGIN_KEY = 'dc_saved_login'
+
+function loadSavedLogin(): { username: string; password: string } {
+  try {
+    const raw = localStorage.getItem(SAVED_LOGIN_KEY)
+    if (!raw) return { username: '', password: '' }
+    const parsed = JSON.parse(raw)
+    return {
+      username: typeof parsed?.username === 'string' ? parsed.username : '',
+      password: typeof parsed?.password === 'string' ? parsed.password : '',
+    }
+  } catch {
+    return { username: '', password: '' }
+  }
+}
+
+const saved = loadSavedLogin()
 const form = reactive({
-  username: 'root',
-  password: 'root',
+  username: saved.username,
+  password: saved.password,
   totp_code: '',
 })
 
@@ -42,6 +59,14 @@ async function submit() {
         totp_code: form.totp_code || undefined,
       },
     })
+    try {
+      localStorage.setItem(
+        SAVED_LOGIN_KEY,
+        JSON.stringify({ username: form.username, password: form.password }),
+      )
+    } catch {
+      // ignore storage quota errors
+    }
     ws.setAuth({
       token: data.token,
       username: data.username,
