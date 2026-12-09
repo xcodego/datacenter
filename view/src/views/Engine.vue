@@ -4122,7 +4122,6 @@ const defaultValueOptions = computed(() => {
     ...common,
     { label: 'CURRENT_TIMESTAMP', value: 'CURRENT_TIMESTAMP' },
     { label: 'CURRENT_TIMESTAMP(3)', value: 'CURRENT_TIMESTAMP(3)' },
-    { label: 'CURRENT_TIMESTAMP()', value: 'CURRENT_TIMESTAMP()' },
   ]
 })
 let colSeq = 0
