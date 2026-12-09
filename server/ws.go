@@ -422,6 +422,11 @@ func (s *Server) handleEngine(ctx context.Context, req *wsRequest) wsResponse {
 			return wsResponse{ID: req.ID, OK: false, Error: "找不到对应的引擎"}
 		}
 		if err := eng.Health(ctx); err != nil {
+			app.Logger.Warn("engine health check failed",
+				zap.String("engine", req.Engine),
+				zap.String("type", eng.Type()),
+				zap.Error(err),
+			)
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
 		}
 		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"status": "ok"}}
