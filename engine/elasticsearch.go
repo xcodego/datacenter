@@ -88,6 +88,9 @@ func (e *esEngine) Browse(ctx context.Context, path BrowsePath) (*BrowseResult, 
 		nodes := make([]BrowseNode, 0, len(items))
 		for _, it := range items {
 			name := fmt.Sprint(it["index"])
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
 			nodes = append(nodes, BrowseNode{ID: name, Name: name, Kind: "index", Leaf: false, Meta: it})
 		}
 		return &BrowseResult{Nodes: nodes}, nil

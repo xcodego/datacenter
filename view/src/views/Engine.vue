@@ -1901,14 +1901,27 @@
                     <el-switch v-model="row.nullable" :disabled="!canEditSchema" />
                   </template>
                 </el-table-column>
-                <el-table-column label="默认值" min-width="140">
+                <el-table-column label="默认值" min-width="160">
                   <template #default="{ row }">
-                    <el-input
-                      v-model="row.defaultValue"
+                    <el-select
+                      :model-value="row.defaultValue"
                       size="small"
-                      placeholder="NULL 可留空"
+                      filterable
+                      allow-create
+                      default-first-option
+                      clearable
+                      placeholder="NULL 可留空，可选或输入"
                       :disabled="!canEditSchema"
-                    />
+                      style="width:100%"
+                      @update:model-value="(v: string | undefined) => (row.defaultValue = v ?? '')"
+                    >
+                      <el-option
+                        v-for="opt in defaultValueOptions"
+                        :key="opt.value"
+                        :label="opt.label"
+                        :value="opt.value"
+                      />
+                    </el-select>
                   </template>
                 </el-table-column>
                 <el-table-column
@@ -2663,6 +2676,7 @@ import {
   type MongoParsed,
 } from '@/utils/mongoShell'
 import { redisCompletionSource } from '@/utils/redisCommands'
+import { formatRisingWaveSQL } from '@/utils/formatRisingWaveSql'
 
 type ColumnDef = {
   key: string
@@ -3942,6 +3956,7 @@ const mysqlTypeOptions = [
   'double',
   'datetime',
   'timestamp',
+  'timestamp(3)',
   'date',
   'time',
   'blob',
@@ -4080,7 +4095,36 @@ const extraOptions = [
   { label: '无', value: '' },
   { label: '自增（auto_increment）', value: 'auto_increment' },
   { label: '更新时自动刷新时间（on update CURRENT_TIMESTAMP）', value: 'on update CURRENT_TIMESTAMP' },
+  { label: '更新时自动刷新时间（on update CURRENT_TIMESTAMP(3)）', value: 'on update CURRENT_TIMESTAMP(3)' },
 ]
+
+const defaultValueOptions = computed(() => {
+  const t = engine.value?.type
+  const common = [
+    { label: 'NULL', value: 'NULL' },
+    { label: "空字符串 ('')", value: "''" },
+    { label: '0', value: '0' },
+    { label: '1', value: '1' },
+    { label: 'true', value: 'true' },
+    { label: 'false', value: 'false' },
+  ]
+  if (t === 'clickhouse') {
+    return [...common, { label: 'now()', value: 'now()' }, { label: 'today()', value: 'today()' }]
+  }
+  if (t === 'risingwave') {
+    return [
+      ...common,
+      { label: 'CURRENT_TIMESTAMP', value: 'CURRENT_TIMESTAMP' },
+      { label: 'now()', value: 'now()' },
+    ]
+  }
+  return [
+    ...common,
+    { label: 'CURRENT_TIMESTAMP', value: 'CURRENT_TIMESTAMP' },
+    { label: 'CURRENT_TIMESTAMP(3)', value: 'CURRENT_TIMESTAMP(3)' },
+    { label: 'CURRENT_TIMESTAMP()', value: 'CURRENT_TIMESTAMP()' },
+  ]
+})
 let colSeq = 0
 let indexSeq = 0
 
@@ -7033,6 +7077,16 @@ function validateSQLText(text: string): string | null {
   return null
 }
 
+function formatDefaultExpr(raw: string, engineType?: string): string {
+  const v = raw.trim()
+  if (v === "''") return "''"
+  if (/^(NULL|true|false)$/i.test(v) || /^-?\d+(\.\d+)?$/.test(v)) return v
+  if (engineType === 'clickhouse' && /^(now\(\)|today\(\))$/i.test(v)) return v
+  if (engineType === 'risingwave' && /^(now\(\)|current_timestamp)$/i.test(v)) return v
+  if (/^CURRENT_TIMESTAMP(\(\d*\))?$/i.test(v)) return v
+  return `'${v.replace(/'/g, "''")}'`
+}
+
 function columnSQL(c: ColumnDef) {
   const name = quoteIdent(c.name.trim())
   let type = c.type.trim()
@@ -7043,12 +7097,7 @@ function columnSQL(c: ColumnDef) {
     }
     let sql = `${name} ${type}`
     if (c.defaultValue !== '') {
-      const v = c.defaultValue.trim()
-      if (/^(NULL|now\(\)|today\(\))$/i.test(v) || /^-?\d+(\.\d+)?$/.test(v)) {
-        sql += ` DEFAULT ${v}`
-      } else {
-        sql += ` DEFAULT '${v.replace(/'/g, "''")}'`
-      }
+      sql += ` DEFAULT ${formatDefaultExpr(c.defaultValue, 'clickhouse')}`
     }
     if (c.comment) sql += ` COMMENT '${c.comment.replace(/'/g, "''")}'`
     return sql
@@ -7058,24 +7107,14 @@ function columnSQL(c: ColumnDef) {
     let sql = `${name} ${type}`
     if (!c.nullable) sql += ' NOT NULL'
     if (c.defaultValue !== '') {
-      const v = c.defaultValue.trim()
-      if (/^(NULL|now\(\)|current_timestamp)$/i.test(v) || /^-?\d+(\.\d+)?$/.test(v)) {
-        sql += ` DEFAULT ${v}`
-      } else {
-        sql += ` DEFAULT '${v.replace(/'/g, "''")}'`
-      }
+      sql += ` DEFAULT ${formatDefaultExpr(c.defaultValue, 'risingwave')}`
     }
     return sql
   }
   let sql = `${name} ${type}`
   sql += c.nullable ? ' NULL' : ' NOT NULL'
   if (c.defaultValue !== '') {
-    const v = c.defaultValue.trim()
-    if (/^(NULL|CURRENT_TIMESTAMP|CURRENT_TIMESTAMP\(\))$/i.test(v) || /^-?\d+(\.\d+)?$/.test(v)) {
-      sql += ` DEFAULT ${v}`
-    } else {
-      sql += ` DEFAULT '${v.replace(/'/g, "''")}'`
-    }
+    sql += ` DEFAULT ${formatDefaultExpr(c.defaultValue, engine.value?.type)}`
   }
   const extra = (c.extra || '').trim()
   if (extra) sql += ` ${extra}`
@@ -7143,10 +7182,8 @@ function buildAlterSQL(): string[] {
         const v = cur.defaultValue.trim()
         if (v === '') {
           stmts.push(`ALTER TABLE ${table} ALTER COLUMN ${colName} DROP DEFAULT`)
-        } else if (/^(NULL|now\(\)|current_timestamp)$/i.test(v) || /^-?\d+(\.\d+)?$/.test(v)) {
-          stmts.push(`ALTER TABLE ${table} ALTER COLUMN ${colName} SET DEFAULT ${v}`)
         } else {
-          stmts.push(`ALTER TABLE ${table} ALTER COLUMN ${colName} SET DEFAULT '${v.replace(/'/g, "''")}'`)
+          stmts.push(`ALTER TABLE ${table} ALTER COLUMN ${colName} SET DEFAULT ${formatDefaultExpr(v, 'risingwave')}`)
         }
       }
       if (cur.comment !== old.comment) {
@@ -8838,7 +8875,9 @@ async function loadMView() {
     const infoNode = nodes.find((n) => n.kind === 'materialized_view_info')
     const meta = infoNode?.meta || {}
     mviewInfo.value = { ...meta }
-    mviewCreateSQL.value = String(meta.CreateSQL || '')
+    const rawMViewSQL = String(meta.CreateSQL || '')
+    mviewCreateSQL.value =
+      engine.value?.type === 'risingwave' ? formatRisingWaveSQL(rawMViewSQL) : rawMViewSQL
     schemaRows.value = nodes
       .filter((n) => n.kind === 'column')
       .map((n: any, i: number) => {
@@ -8893,7 +8932,9 @@ async function loadSink() {
     const infoNode = nodes.find((n) => n.kind === 'sink_info')
     const meta = infoNode?.meta || {}
     sinkInfo.value = { ...meta }
-    sinkCreateSQL.value = String(meta.CreateSQL || '')
+    const rawSinkSQL = String(meta.CreateSQL || '')
+    sinkCreateSQL.value =
+      engine.value?.type === 'risingwave' ? formatRisingWaveSQL(rawSinkSQL) : rawSinkSQL
     schemaRows.value = nodes
       .filter((n) => n.kind === 'column')
       .map((n: any, i: number) => {
@@ -9692,7 +9733,9 @@ async function loadTable() {
         engine: name.value,
         payload: { sql: `SHOW CREATE TABLE ${tableRef()}`, limit: 10 },
       })
-      tableCreateSQL.value = parseShowCreateSQL(ddlResult)
+      const rawTableSQL = parseShowCreateSQL(ddlResult)
+      tableCreateSQL.value =
+        engine.value?.type === 'risingwave' ? formatRisingWaveSQL(rawTableSQL) : rawTableSQL
     } catch {
       tableCreateSQL.value = ''
     }
