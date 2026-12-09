@@ -135,7 +135,7 @@ func requireRegistry() (*engine.Registry, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if reg == nil {
-		return nil, fmt.Errorf("cdc registry not ready")
+		return nil, fmt.Errorf("CDC 服务还没准备好，请稍后再试")
 	}
 	return reg, nil
 }
@@ -157,33 +157,33 @@ func createMySQL(ctx context.Context, req CreateMySQLRequest) error {
 	dstName := strings.ToLower(strings.TrimSpace(req.DstEngine))
 	topic := strings.TrimSpace(req.Topic)
 	if name == "" || srcName == "" || dstName == "" || topic == "" {
-		return fmt.Errorf("name, src_engine, dst_engine, topic required")
+		return fmt.Errorf("任务名称、源引擎、目标引擎和 Topic 都必须填写")
 	}
 	if strings.HasPrefix(topic, "__") {
-		return fmt.Errorf("internal kafka topic is not allowed")
+		return fmt.Errorf("不能使用 Kafka 内置 Topic（__ 开头）")
 	}
 
 	srcEng, ok := r.Get(srcName)
 	if !ok {
-		return fmt.Errorf("source engine %q not found", srcName)
+		return fmt.Errorf("找不到源引擎 %q", srcName)
 	}
 	if _, ok := mysqlSrcTypes[srcEng.Type()]; !ok {
-		return fmt.Errorf("cdc source %q type %q not supported, want mysql/tidb", srcName, srcEng.Type())
+		return fmt.Errorf("CDC 源引擎 %q 类型是 %q，只支持 mysql 或 tidb", srcName, srcEng.Type())
 	}
 	if _, ok := engine.AsSQLAccess(srcEng); !ok {
-		return fmt.Errorf("source engine %q unavailable", srcName)
+		return fmt.Errorf("源引擎 %q 不可用", srcName)
 	}
 	ds := mustSQLDS(srcEng)
 	if strings.TrimSpace(ds.Database) == "" {
-		return fmt.Errorf("source engine %q must set database (schema to replicate)", srcName)
+		return fmt.Errorf("源引擎 %q 必须配置 database（要同步的库名）", srcName)
 	}
 
 	dstEng, ok := r.Get(dstName)
 	if !ok {
-		return fmt.Errorf("destination engine %q not found", dstName)
+		return fmt.Errorf("找不到目标引擎 %q", dstName)
 	}
 	if _, ok := engine.AsKafkaAccess(dstEng); !ok || dstEng.Type() != "kafka" {
-		return fmt.Errorf("cdc destination %q type %q not supported, want kafka", dstName, dstEng.Type())
+		return fmt.Errorf("CDC 目标引擎 %q 类型是 %q，必须是 kafka", dstName, dstEng.Type())
 	}
 	parts, repl := normalizeTopicCreate(req.TopicPartitions, req.TopicReplication)
 	retMS, retBytes, err := normalizeRetention(req.RetentionMS, req.RetentionBytes)
@@ -205,13 +205,13 @@ func createMySQL(ctx context.Context, req CreateMySQLRequest) error {
 	}
 	if err := app.AddCDC(ctx, cfg); err != nil {
 		if errors.Is(err, app.ErrCDCExists) {
-			return fmt.Errorf("cdc %q already exists", name)
+			return fmt.Errorf("CDC 任务 %q 已存在", name)
 		}
 		return err
 	}
 	if err := StartWorker(cfg); err != nil {
 		_ = app.DeleteCDC(ctx, name)
-		return fmt.Errorf("start cdc %q: %w", name, err)
+		return fmt.Errorf("启动 CDC 任务 %q 失败：%w", name, err)
 	}
 	app.Logger.Info("cdc created",
 		zap.String("name", name), zap.String("kind", "mysql"),
@@ -244,10 +244,10 @@ func createTiDB(ctx context.Context, req CreateTiDBRequest) error {
 		offsetSpec = "earliest"
 	}
 	if name == "" || srcName == "" || dstName == "" || srcTopic == "" || dstTopic == "" {
-		return fmt.Errorf("name, src_engine, src_topic, dst_engine, dst_topic required")
+		return fmt.Errorf("任务名称、源引擎、源 Topic、目标引擎和目标 Topic 都必须填写")
 	}
 	if strings.HasPrefix(srcTopic, "__") || strings.HasPrefix(dstTopic, "__") {
-		return fmt.Errorf("internal kafka topic is not allowed")
+		return fmt.Errorf("不能使用 Kafka 内置 Topic（__ 开头）")
 	}
 	mode, abs, err := engine.ParseOffsetSpec(offsetSpec)
 	if err != nil {
@@ -256,22 +256,22 @@ func createTiDB(ctx context.Context, req CreateTiDBRequest) error {
 
 	srcEng, ok := r.Get(srcName)
 	if !ok {
-		return fmt.Errorf("source engine %q not found", srcName)
+		return fmt.Errorf("找不到源引擎 %q", srcName)
 	}
 	srcKafka, ok := engine.AsKafkaAccess(srcEng)
 	if !ok || srcEng.Type() != "kafka" {
-		return fmt.Errorf("tidb cdc source %q type %q not supported, want kafka", srcName, srcEng.Type())
+		return fmt.Errorf("TiDB CDC 源引擎 %q 类型是 %q，必须是 kafka", srcName, srcEng.Type())
 	}
 	dstEng, ok := r.Get(dstName)
 	if !ok {
-		return fmt.Errorf("destination engine %q not found", dstName)
+		return fmt.Errorf("找不到目标引擎 %q", dstName)
 	}
 	if _, ok := engine.AsKafkaAccess(dstEng); !ok || dstEng.Type() != "kafka" {
-		return fmt.Errorf("tidb cdc destination %q type %q not supported, want kafka", dstName, dstEng.Type())
+		return fmt.Errorf("TiDB CDC 目标引擎 %q 类型是 %q，必须是 kafka", dstName, dstEng.Type())
 	}
 
 	if _, err := srcKafka.TopicPartitions(ctx, srcTopic); err != nil {
-		return fmt.Errorf("source topic %q: %w", srcTopic, err)
+		return fmt.Errorf("源 Topic %q 不可用：%w", srcTopic, err)
 	}
 	topicParts, topicRepl := normalizeTopicCreate(req.TopicPartitions, req.TopicReplication)
 	retMS, retBytes, err := normalizeRetention(req.RetentionMS, req.RetentionBytes)
@@ -295,7 +295,7 @@ func createTiDB(ctx context.Context, req CreateTiDBRequest) error {
 	}
 	if err := app.AddCDC(ctx, cfg); err != nil {
 		if errors.Is(err, app.ErrCDCExists) {
-			return fmt.Errorf("cdc %q already exists", name)
+			return fmt.Errorf("CDC 任务 %q 已存在", name)
 		}
 		return err
 	}
@@ -307,12 +307,12 @@ func createTiDB(ctx context.Context, req CreateTiDBRequest) error {
 	}
 	if err != nil {
 		_ = app.DeleteCDC(ctx, name)
-		return fmt.Errorf("init tidb cdc consumer offset: %w", err)
+		return fmt.Errorf("初始化 TiDB CDC 消费位点失败：%w", err)
 	}
 
 	if err := StartWorker(cfg); err != nil {
 		_ = app.DeleteCDC(ctx, name)
-		return fmt.Errorf("start cdc %q: %w", name, err)
+		return fmt.Errorf("启动 CDC 任务 %q 失败：%w", name, err)
 	}
 	app.Logger.Info("tidb cdc created",
 		zap.String("name", name), zap.String("src", srcName), zap.String("src_topic", srcTopic),
@@ -335,7 +335,7 @@ func pause(ctx context.Context, name string) error {
 	name = strings.ToLower(strings.TrimSpace(name))
 	cfg, err := app.GetCDC(ctx, name)
 	if errors.Is(err, app.ErrCDCNotFound) {
-		return fmt.Errorf("cdc %q not found", name)
+		return fmt.Errorf("CDC 任务 %q 不存在", name)
 	}
 	if err != nil {
 		return err
@@ -358,7 +358,7 @@ func resume(ctx context.Context, name string) error {
 	name = strings.ToLower(strings.TrimSpace(name))
 	cfg, err := app.GetCDC(ctx, name)
 	if errors.Is(err, app.ErrCDCNotFound) {
-		return fmt.Errorf("cdc %q not found", name)
+		return fmt.Errorf("CDC 任务 %q 不存在", name)
 	}
 	if err != nil {
 		return err
@@ -375,7 +375,7 @@ func resume(ctx context.Context, name string) error {
 	cfg.Status = app.CDCStatusRunning
 	if err := StartWorker(cfg); err != nil {
 		_ = app.UpdateCDCStatus(ctx, name, app.CDCStatusPaused)
-		return fmt.Errorf("start cdc %q: %w", name, err)
+		return fmt.Errorf("启动 CDC 任务 %q 失败：%w", name, err)
 	}
 	return nil
 }
@@ -392,7 +392,7 @@ func drop(ctx context.Context, name string, deleteGroup bool) error {
 	name = strings.ToLower(strings.TrimSpace(name))
 	cfg, err := app.GetCDC(ctx, name)
 	if errors.Is(err, app.ErrCDCNotFound) {
-		return fmt.Errorf("cdc %q not found", name)
+		return fmt.Errorf("CDC 任务 %q 不存在", name)
 	}
 	if err != nil {
 		return err
@@ -401,7 +401,7 @@ func drop(ctx context.Context, name string, deleteGroup bool) error {
 	if cfg.SrcTopic != "" && deleteGroup {
 		if err := deleteTiDBGroup(ctx, cfg); err != nil {
 			app.Logger.Warn("tidb cdc drop delete consumer group", zap.String("name", name), zap.Error(err))
-			return fmt.Errorf("delete consumer group: %w", err)
+			return fmt.Errorf("删除消费组失败：%w", err)
 		}
 	}
 	return app.DeleteCDC(ctx, name)
@@ -504,10 +504,10 @@ func Import(ctx context.Context, bundle ExportBundle) ([]ImportResult, error) {
 	defer createMu.Unlock()
 
 	if bundle.Version != 0 && bundle.Version != 1 {
-		return nil, fmt.Errorf("unsupported export version %d", bundle.Version)
+		return nil, fmt.Errorf("不支持的导出文件版本：%d", bundle.Version)
 	}
 	if len(bundle.CDCs) == 0 {
-		return nil, fmt.Errorf("cdcs empty")
+		return nil, fmt.Errorf("导入内容里没有任何 CDC 任务")
 	}
 
 	names := make([]string, 0, len(bundle.CDCs))
@@ -516,7 +516,7 @@ func Import(ctx context.Context, bundle ExportBundle) ([]ImportResult, error) {
 	for _, item := range bundle.CDCs {
 		name := strings.ToLower(strings.TrimSpace(item.Name))
 		if name == "" {
-			return nil, fmt.Errorf("name required")
+			return nil, fmt.Errorf("导入项缺少任务名称")
 		}
 		if _, ok := seen[name]; ok {
 			dupInBundle = appendUnique(dupInBundle, name)
@@ -586,7 +586,7 @@ func Import(ctx context.Context, bundle ExportBundle) ([]ImportResult, error) {
 				RetentionBytes:   item.RetentionBytes,
 			})
 		default:
-			createErr = fmt.Errorf("unknown kind %q", kind)
+			createErr = fmt.Errorf("不支持的 CDC 类型：%q", kind)
 		}
 		if createErr != nil {
 			res.Error = createErr.Error()

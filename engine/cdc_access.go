@@ -62,7 +62,7 @@ func (e *kafkaEngine) KafkaClient() *kafka.Client     { return e.client() }
 func (e *kafkaEngine) TopicPartitions(ctx context.Context, topic string) ([]int, error) {
 	topic = strings.TrimSpace(topic)
 	if topic == "" {
-		return nil, fmt.Errorf("topic required")
+		return nil, fmt.Errorf("请填写 Topic 名称")
 	}
 	meta, err := e.client().Metadata(ctx, &kafka.MetadataRequest{
 		Addr:   e.addr(),
@@ -92,10 +92,10 @@ func (e *kafkaEngine) TopicPartitions(ctx context.Context, topic string) ([]int,
 func (e *kafkaEngine) EnsureTopic(ctx context.Context, topic string, partitions, replication int, retentionMS, retentionBytes string) error {
 	topic = strings.TrimSpace(topic)
 	if topic == "" {
-		return fmt.Errorf("topic required")
+		return fmt.Errorf("请填写 Topic 名称")
 	}
 	if strings.HasPrefix(topic, "__") {
-		return fmt.Errorf("topic name must not start with __")
+		return fmt.Errorf("Topic 名称不能以 __ 开头")
 	}
 	if _, err := e.TopicPartitions(ctx, topic); err == nil {
 		return nil
@@ -176,11 +176,11 @@ func ParseRetentionMS(input string) (string, error) {
 	}
 	m := reRetentionMS.FindStringSubmatch(s)
 	if m == nil {
-		return "", fmt.Errorf("invalid duration %q (want 3d / 1h / 不限)", input)
+		return "", fmt.Errorf("保留时间 %q 格式不对（示例：3d / 1h / 不限）", input)
 	}
 	num, err := strconv.ParseFloat(m[1], 64)
 	if err != nil || num < 0 {
-		return "", fmt.Errorf("invalid duration %q (want 3d / 1h / 不限)", input)
+		return "", fmt.Errorf("保留时间 %q 格式不对（示例：3d / 1h / 不限）", input)
 	}
 	mult := map[string]float64{
 		"ms": 1,
@@ -211,11 +211,11 @@ func ParseRetentionBytes(input string) (string, error) {
 	}
 	m := reRetentionBytes.FindStringSubmatch(s)
 	if m == nil {
-		return "", fmt.Errorf("invalid size %q (want 5gb / 1mb / 不限)", input)
+		return "", fmt.Errorf("保留大小 %q 格式不对（示例：5gb / 1mb / 不限）", input)
 	}
 	num, err := strconv.ParseFloat(m[1], 64)
 	if err != nil || num < 0 {
-		return "", fmt.Errorf("invalid size %q (want 5gb / 1mb / 不限)", input)
+		return "", fmt.Errorf("保留大小 %q 格式不对（示例：5gb / 1mb / 不限）", input)
 	}
 	mult := map[string]float64{
 		"b":  1,
@@ -251,10 +251,10 @@ func (e *kafkaEngine) CommitGroupOffsets(ctx context.Context, group, topic strin
 	group = strings.TrimSpace(group)
 	topic = strings.TrimSpace(topic)
 	if group == "" || topic == "" {
-		return fmt.Errorf("group and topic required")
+		return fmt.Errorf("消费组和 Topic 不能为空")
 	}
 	if len(parts) == 0 {
-		return fmt.Errorf("no partitions")
+		return fmt.Errorf("Topic 没有任何分区")
 	}
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	need := make([]kafka.OffsetRequest, 0, len(parts)*2)
@@ -310,10 +310,10 @@ func (e *kafkaEngine) CommitGroupOffsets(ctx context.Context, group, topic strin
 func (e *kafkaEngine) DeleteTopic(ctx context.Context, topic string) error {
 	topic = strings.TrimSpace(topic)
 	if topic == "" {
-		return fmt.Errorf("topic required")
+		return fmt.Errorf("请填写 Topic 名称")
 	}
 	if strings.HasPrefix(topic, "__") {
-		return fmt.Errorf("topic name must not start with __")
+		return fmt.Errorf("Topic 名称不能以 __ 开头")
 	}
 	resp, err := e.client().DeleteTopics(ctx, &kafka.DeleteTopicsRequest{
 		Addr:   e.addr(),
@@ -337,7 +337,7 @@ func (e *kafkaEngine) DeleteTopic(ctx context.Context, topic string) error {
 func (e *kafkaEngine) DeleteConsumerGroupID(ctx context.Context, group string) error {
 	group = strings.TrimSpace(group)
 	if group == "" {
-		return fmt.Errorf("group required")
+		return fmt.Errorf("请填写消费组名称")
 	}
 	resp, err := e.client().DeleteGroups(ctx, &kafka.DeleteGroupsRequest{
 		Addr:     e.addr(),
@@ -371,7 +371,7 @@ func ParseOffsetSpec(v string) (mode string, absolute *int64, err error) {
 	}
 	n, e := strconv.ParseInt(v, 10, 64)
 	if e != nil || n < 0 {
-		return "", nil, fmt.Errorf("offset must be earliest, latest, or a non-negative integer")
+		return "", nil, fmt.Errorf("起始位点必须是 earliest、latest 或大于等于 0 的整数")
 	}
 	return "", &n, nil
 }

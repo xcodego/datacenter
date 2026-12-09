@@ -13,6 +13,7 @@ import (
 	"datacenter/cdc"
 	"datacenter/engine"
 	"datacenter/sink"
+	"datacenter/task"
 
 	"go.uber.org/zap"
 )
@@ -76,6 +77,7 @@ func Run(ctx context.Context) error {
 	}()
 	cdc.StartRuntime(ctx, reg)
 	sink.StartRuntime(ctx, reg)
+	task.StartRuntime(ctx, reg)
 
 	<-ctx.Done()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

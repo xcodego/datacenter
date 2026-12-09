@@ -132,17 +132,17 @@ func Login(username, password, totpCode string) (*LoginResult, error) {
 		return nil, err
 	}
 	if u == nil || !CheckPassword(u.PasswordHash, password) {
-		return nil, fmt.Errorf("invalid username or password")
+		return nil, fmt.Errorf("用户名或密码不对")
 	}
 	if !u.Enabled {
-		return nil, fmt.Errorf("account disabled")
+		return nil, fmt.Errorf("该账号已被禁用")
 	}
 	if u.TOTPEnabled {
 		if totpCode == "" {
 			return nil, fmt.Errorf("totp_required")
 		}
 		if !totp.Validate(totpCode, u.TOTPSecret) {
-			return nil, fmt.Errorf("invalid totp code")
+			return nil, fmt.Errorf("动态验证码不对")
 		}
 	}
 	s := CreateSession(u)
@@ -187,10 +187,10 @@ func TOTPEnable(userID int64, code string) error {
 	secret, ok := pendingTOTP[userID]
 	pendingTOTPMu.Unlock()
 	if !ok || secret == "" {
-		return fmt.Errorf("run totp_setup first")
+		return fmt.Errorf("请先获取谷歌验证码密钥")
 	}
 	if !totp.Validate(code, secret) {
-		return fmt.Errorf("invalid totp code")
+		return fmt.Errorf("动态验证码不对")
 	}
 	if err := SetUserTOTP(userID, secret, true); err != nil {
 		return err
@@ -207,14 +207,14 @@ func TOTPDisable(userID int64, password, code string) error {
 		return err
 	}
 	if u == nil {
-		return fmt.Errorf("user not found")
+		return fmt.Errorf("用户不存在")
 	}
 	if !CheckPassword(u.PasswordHash, password) {
-		return fmt.Errorf("invalid password")
+		return fmt.Errorf("密码不对")
 	}
 	if u.TOTPEnabled {
 		if code == "" || !totp.Validate(code, u.TOTPSecret) {
-			return fmt.Errorf("invalid totp code")
+			return fmt.Errorf("动态验证码不对")
 		}
 	}
 	return SetUserTOTP(userID, "", false)

@@ -66,7 +66,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		var req wsRequest
 		if err := json.Unmarshal(data, &req); err != nil {
-			send(wsResponse{ID: "", OK: false, Error: "invalid json"})
+			send(wsResponse{ID: "", OK: false, Error: "请求数据不是合法的 JSON"})
 			continue
 		}
 
@@ -139,7 +139,7 @@ func (s *Server) dispatch(ctx context.Context, req *wsRequest) wsResponse {
 			return s.handleTOTP(req, sess)
 		case "user_list", "user_create", "user_update", "user_reset_password", "user_clear_totp", "user_delete":
 			if sess.Role != app.RoleAdmin {
-				return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+				return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 			}
 			return s.handleUsers(req, sess)
 		case "list_engines", "health", "browse", "query", "mutate":
@@ -152,8 +152,10 @@ func (s *Server) dispatch(ctx context.Context, req *wsRequest) wsResponse {
 			"sink_pause_downstream", "sink_resume_downstream", "sink_update_sql",
 			"sink_pause", "sink_resume", "sink_drop", "sink_export", "sink_import":
 			return s.handleSink(ctx, req, sess)
+		case "task_list", "task_detail", "task_create", "task_update_rate_limit", "task_pause", "task_resume", "task_drop":
+			return s.handleTask(ctx, req, sess)
 		default:
-			return wsResponse{ID: req.ID, OK: false, Error: "unknown action"}
+			return wsResponse{ID: req.ID, OK: false, Error: "不支持的操作"}
 		}
 	}
 	return s.handleLogin(req)
@@ -166,7 +168,7 @@ func (s *Server) handleLogin(req *wsRequest) wsResponse {
 		TOTPCode string `json:"totp_code"`
 	}
 	if err := json.Unmarshal(req.Payload, &p); err != nil {
-		return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+		return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 	}
 	res, err := app.Login(p.Username, p.Password, p.TOTPCode)
 	if err != nil {
@@ -203,7 +205,7 @@ func (s *Server) handleTOTP(req *wsRequest, sess *app.Session) wsResponse {
 		}
 		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"totp_enabled": false}}
 	default:
-		return wsResponse{ID: req.ID, OK: false, Error: "unknown action"}
+		return wsResponse{ID: req.ID, OK: false, Error: "不支持的操作"}
 	}
 }
 
@@ -222,7 +224,7 @@ func (s *Server) handleUsers(req *wsRequest, sess *app.Session) wsResponse {
 			Role     string `json:"role"`
 		}
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if p.Role == "" {
 			p.Role = app.RoleUser
@@ -241,7 +243,7 @@ func (s *Server) handleUsers(req *wsRequest, sess *app.Session) wsResponse {
 			Enabled *bool   `json:"enabled"`
 		}
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if err := app.UpdateUser(p.ID, p.Role, p.Enabled); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -256,7 +258,7 @@ func (s *Server) handleUsers(req *wsRequest, sess *app.Session) wsResponse {
 			Password string `json:"password"`
 		}
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if err := app.ResetUserPassword(p.ID, p.Password); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -268,7 +270,7 @@ func (s *Server) handleUsers(req *wsRequest, sess *app.Session) wsResponse {
 			ID int64 `json:"id"`
 		}
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if err := app.ClearUserTOTP(p.ID); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -279,7 +281,7 @@ func (s *Server) handleUsers(req *wsRequest, sess *app.Session) wsResponse {
 			ID int64 `json:"id"`
 		}
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if err := app.DeleteUser(p.ID, sess.UserID); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -287,7 +289,7 @@ func (s *Server) handleUsers(req *wsRequest, sess *app.Session) wsResponse {
 		app.InvalidateUserSessions(p.ID)
 		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
 	default:
-		return wsResponse{ID: req.ID, OK: false, Error: "unknown action"}
+		return wsResponse{ID: req.ID, OK: false, Error: "不支持的操作"}
 	}
 }
 
@@ -313,7 +315,7 @@ func (s *Server) handleSavedQueries(req *wsRequest) wsResponse {
 			SQL    string `json:"sql"`
 		}
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if p.Engine == "" {
 			p.Engine = req.Engine
@@ -331,7 +333,7 @@ func (s *Server) handleSavedQueries(req *wsRequest) wsResponse {
 			SQL    string `json:"sql"`
 		}
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if p.Engine == "" {
 			p.Engine = req.Engine
@@ -347,7 +349,7 @@ func (s *Server) handleSavedQueries(req *wsRequest) wsResponse {
 			Engine string `json:"engine"`
 		}
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if p.Engine == "" {
 			p.Engine = req.Engine
@@ -357,7 +359,7 @@ func (s *Server) handleSavedQueries(req *wsRequest) wsResponse {
 		}
 		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
 	default:
-		return wsResponse{ID: req.ID, OK: false, Error: "unknown action"}
+		return wsResponse{ID: req.ID, OK: false, Error: "不支持的操作"}
 	}
 }
 
@@ -368,7 +370,7 @@ func (s *Server) handleEngine(ctx context.Context, req *wsRequest) wsResponse {
 	case "health":
 		eng, ok := s.reg.Get(req.Engine)
 		if !ok {
-			return wsResponse{ID: req.ID, OK: false, Error: "engine not found"}
+			return wsResponse{ID: req.ID, OK: false, Error: "找不到对应的引擎"}
 		}
 		if err := eng.Health(ctx); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -377,7 +379,7 @@ func (s *Server) handleEngine(ctx context.Context, req *wsRequest) wsResponse {
 	case "browse":
 		eng, ok := s.reg.Get(req.Engine)
 		if !ok {
-			return wsResponse{ID: req.ID, OK: false, Error: "engine not found"}
+			return wsResponse{ID: req.ID, OK: false, Error: "找不到对应的引擎"}
 		}
 		var path engine.BrowsePath
 		if len(req.Path) > 0 {
@@ -391,11 +393,11 @@ func (s *Server) handleEngine(ctx context.Context, req *wsRequest) wsResponse {
 	case "query":
 		eng, ok := s.reg.Get(req.Engine)
 		if !ok {
-			return wsResponse{ID: req.ID, OK: false, Error: "engine not found"}
+			return wsResponse{ID: req.ID, OK: false, Error: "找不到对应的引擎"}
 		}
 		var q engine.QueryRequest
 		if err := json.Unmarshal(req.Payload, &q); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		res, err := eng.Query(ctx, q)
 		if err != nil {
@@ -405,11 +407,11 @@ func (s *Server) handleEngine(ctx context.Context, req *wsRequest) wsResponse {
 	case "mutate":
 		eng, ok := s.reg.Get(req.Engine)
 		if !ok {
-			return wsResponse{ID: req.ID, OK: false, Error: "engine not found"}
+			return wsResponse{ID: req.ID, OK: false, Error: "找不到对应的引擎"}
 		}
 		var m engine.MutateRequest
 		if err := json.Unmarshal(req.Payload, &m); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		res, err := eng.Mutate(ctx, m)
 		if err != nil {
@@ -417,6 +419,6 @@ func (s *Server) handleEngine(ctx context.Context, req *wsRequest) wsResponse {
 		}
 		return wsResponse{ID: req.ID, OK: true, Data: res}
 	default:
-		return wsResponse{ID: req.ID, OK: false, Error: fmt.Sprintf("unknown action: %s", req.Action)}
+		return wsResponse{ID: req.ID, OK: false, Error: fmt.Sprintf("不支持的操作：%s", req.Action)}
 	}
 }

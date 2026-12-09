@@ -3322,9 +3322,9 @@ type KafkaConfigRow = {
 type KafkaConfigMeta = { defaultValue: string; desc: string }
 /** Kafka topic 参数默认值与含义（Apache Kafka 常见默认） */
 const kafkaConfigMeta: Record<string, KafkaConfigMeta> = {
-  partitions: { defaultValue: '3', desc: '分区数（创建后只能增加，不能减少）' },
+  partitions: { defaultValue: '1', desc: '分区数（创建后只能增加，不能减少）' },
   'replication.factor': {
-    defaultValue: '3',
+    defaultValue: '1',
     desc: '副本数（不能超过 broker 数量；创建后不可直接修改）',
   },
   'cleanup.policy': { defaultValue: 'delete', desc: '日志清理策略：delete / compact / delete,compact' },
@@ -3351,7 +3351,7 @@ const kafkaConfigMeta: Record<string, KafkaConfigMeta> = {
   'min.insync.replicas': { defaultValue: '1', desc: 'acks=all 时写入成功所需最少 ISR 副本数' },
   preallocate: { defaultValue: 'false', desc: '是否预分配 segment 文件' },
   'remote.storage.enable': { defaultValue: 'false', desc: '是否启用分层远程存储' },
-  'retention.bytes': { defaultValue: '-1', desc: '分区最大保留字节（不限 = 无大小上限，配合 delete 策略）' },
+  'retention.bytes': { defaultValue: '10737418240', desc: '分区最大保留字节（不限 = 无大小上限，配合 delete 策略）' },
   'retention.ms': { defaultValue: '604800000', desc: '日志保留时间（默认 7 天；可填 7d / 1h / 不限）' },
   'segment.bytes': { defaultValue: '1073741824', desc: '单个 log segment 大小（字节，默认 1GB）' },
   'segment.index.bytes': { defaultValue: '10485760', desc: 'segment 索引文件最大大小（字节）' },

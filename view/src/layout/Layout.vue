@@ -41,6 +41,10 @@
           <el-icon><Share /></el-icon>
           <span>SINK 管理</span>
         </el-menu-item>
+        <el-menu-item index="/task">
+          <el-icon><List /></el-icon>
+          <span>TASK 管理</span>
+        </el-menu-item>
 
         <el-menu-item v-if="auth?.role === 'admin'" index="/users">
           <el-icon><User /></el-icon>

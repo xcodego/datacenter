@@ -19,11 +19,11 @@ func (s *Server) handleCDC(ctx context.Context, req *wsRequest, sess *app.Sessio
 
 	case "cdc_create_mysql":
 		if sess.Role != app.RoleAdmin {
-			return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 		}
 		var p cdc.CreateMySQLRequest
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if err := cdc.CreateMySQL(ctx, p); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -32,11 +32,11 @@ func (s *Server) handleCDC(ctx context.Context, req *wsRequest, sess *app.Sessio
 
 	case "cdc_create_tidb":
 		if sess.Role != app.RoleAdmin {
-			return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 		}
 		var p cdc.CreateTiDBRequest
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if err := cdc.CreateTiDB(ctx, p); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -45,14 +45,14 @@ func (s *Server) handleCDC(ctx context.Context, req *wsRequest, sess *app.Sessio
 
 	case "cdc_pause", "cdc_resume", "cdc_drop":
 		if sess.Role != app.RoleAdmin {
-			return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 		}
 		var p struct {
 			Name        string `json:"name"`
 			DeleteGroup *bool  `json:"delete_group"`
 		}
 		if err := json.Unmarshal(req.Payload, &p); err != nil || p.Name == "" {
-			return wsResponse{ID: req.ID, OK: false, Error: "name required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请提供名称"}
 		}
 		var err error
 		switch req.Action {
@@ -81,11 +81,11 @@ func (s *Server) handleCDC(ctx context.Context, req *wsRequest, sess *app.Sessio
 
 	case "cdc_import":
 		if sess.Role != app.RoleAdmin {
-			return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 		}
 		var p cdc.ExportBundle
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		results, err := cdc.Import(ctx, p)
 		if err != nil {
@@ -106,6 +106,6 @@ func (s *Server) handleCDC(ctx context.Context, req *wsRequest, sess *app.Sessio
 		}}
 
 	default:
-		return wsResponse{ID: req.ID, OK: false, Error: "unknown action"}
+		return wsResponse{ID: req.ID, OK: false, Error: "不支持的操作"}
 	}
 }

@@ -19,11 +19,11 @@ func (s *Server) handleSink(ctx context.Context, req *wsRequest, sess *app.Sessi
 
 	case "sink_create":
 		if sess.Role != app.RoleAdmin {
-			return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 		}
 		var p sink.CreateRequest
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if err := sink.Create(ctx, p); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -32,11 +32,11 @@ func (s *Server) handleSink(ctx context.Context, req *wsRequest, sess *app.Sessi
 
 	case "sink_add_downstream":
 		if sess.Role != app.RoleAdmin {
-			return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 		}
 		var p sink.AddDownstreamRequest
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if err := sink.AddDownstream(ctx, p); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -45,11 +45,11 @@ func (s *Server) handleSink(ctx context.Context, req *wsRequest, sess *app.Sessi
 
 	case "sink_drop_downstream":
 		if sess.Role != app.RoleAdmin {
-			return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 		}
 		var p sink.DropDownstreamRequest
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if err := sink.DropDownstream(ctx, p); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -58,11 +58,11 @@ func (s *Server) handleSink(ctx context.Context, req *wsRequest, sess *app.Sessi
 
 	case "sink_pause_downstream", "sink_resume_downstream":
 		if sess.Role != app.RoleAdmin {
-			return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 		}
 		var p sink.DownstreamNameRequest
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		var err error
 		switch req.Action {
@@ -78,11 +78,11 @@ func (s *Server) handleSink(ctx context.Context, req *wsRequest, sess *app.Sessi
 
 	case "sink_update_sql":
 		if sess.Role != app.RoleAdmin {
-			return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 		}
 		var p sink.UpdateSQLRequest
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		if err := sink.UpdateSQL(ctx, p); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -91,7 +91,7 @@ func (s *Server) handleSink(ctx context.Context, req *wsRequest, sess *app.Sessi
 
 	case "sink_pause", "sink_resume", "sink_drop":
 		if sess.Role != app.RoleAdmin {
-			return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 		}
 		var p struct {
 			Name        string `json:"name"`
@@ -99,7 +99,7 @@ func (s *Server) handleSink(ctx context.Context, req *wsRequest, sess *app.Sessi
 			DeleteGroup *bool  `json:"delete_group"`
 		}
 		if err := json.Unmarshal(req.Payload, &p); err != nil || p.Name == "" {
-			return wsResponse{ID: req.ID, OK: false, Error: "name required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请提供名称"}
 		}
 		var err error
 		switch req.Action {
@@ -128,14 +128,14 @@ func (s *Server) handleSink(ctx context.Context, req *wsRequest, sess *app.Sessi
 
 	case "sink_import":
 		if sess.Role != app.RoleAdmin {
-			return wsResponse{ID: req.ID, OK: false, Error: "admin required"}
+			return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 		}
 		var p struct {
 			sink.ExportBundle
 			Overwrite bool `json:"overwrite"`
 		}
 		if err := json.Unmarshal(req.Payload, &p); err != nil {
-			return wsResponse{ID: req.ID, OK: false, Error: "invalid payload"}
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		results, err := sink.Import(ctx, p.ExportBundle, p.Overwrite)
 		if err != nil {
@@ -159,6 +159,6 @@ func (s *Server) handleSink(ctx context.Context, req *wsRequest, sess *app.Sessi
 		}}
 
 	default:
-		return wsResponse{ID: req.ID, OK: false, Error: "unknown action"}
+		return wsResponse{ID: req.ID, OK: false, Error: "不支持的操作"}
 	}
 }

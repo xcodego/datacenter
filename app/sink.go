@@ -17,10 +17,10 @@ const (
 )
 
 var (
-	ErrSinkExists             = errors.New("sink already exists")
-	ErrSinkNotFound           = errors.New("sink not found")
-	ErrSinkDownstreamExists   = errors.New("sink downstream already exists")
-	ErrSinkDownstreamNotFound = errors.New("sink downstream not found")
+	ErrSinkExists             = errors.New("SINK 任务名称已存在")
+	ErrSinkNotFound           = errors.New("SINK 任务不存在")
+	ErrSinkDownstreamExists   = errors.New("该下游名称已存在")
+	ErrSinkDownstreamNotFound = errors.New("该下游不存在")
 )
 
 // SinkConfig 是一条 SINK 投射任务：源 Kafka topic → jsonsql → sink.output.<name>。

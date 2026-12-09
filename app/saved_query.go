@@ -42,10 +42,10 @@ ORDER BY name COLLATE NOCASE`, engine)
 func CreateSavedQuery(engine, name, sqlText string) (*SavedQuery, error) {
 	name = strings.TrimSpace(name)
 	if engine == "" {
-		return nil, fmt.Errorf("engine required")
+		return nil, fmt.Errorf("请先选择引擎")
 	}
 	if !validQueryName(name) {
-		return nil, fmt.Errorf("query name required")
+		return nil, fmt.Errorf("请输入查询名称")
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	res, err := Meta.Exec(`
@@ -53,7 +53,7 @@ INSERT INTO saved_queries (engine, name, sql_text, updated_at)
 VALUES (?, ?, ?, ?)`, engine, name, sqlText, now)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
-			return nil, fmt.Errorf("query name already exists")
+			return nil, fmt.Errorf("查询名称已存在，请换一个名字")
 		}
 		return nil, err
 	}
@@ -64,13 +64,13 @@ VALUES (?, ?, ?, ?)`, engine, name, sqlText, now)
 func UpdateSavedQuery(id int64, engine, name, sqlText string) (*SavedQuery, error) {
 	name = strings.TrimSpace(name)
 	if id <= 0 {
-		return nil, fmt.Errorf("id required")
+		return nil, fmt.Errorf("缺少查询 ID")
 	}
 	if engine == "" {
-		return nil, fmt.Errorf("engine required")
+		return nil, fmt.Errorf("请先选择引擎")
 	}
 	if !validQueryName(name) {
-		return nil, fmt.Errorf("query name required")
+		return nil, fmt.Errorf("请输入查询名称")
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	res, err := Meta.Exec(`
@@ -79,20 +79,20 @@ SET name = ?, sql_text = ?, updated_at = ?
 WHERE id = ? AND engine = ?`, name, sqlText, now, id, engine)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
-			return nil, fmt.Errorf("query name already exists")
+			return nil, fmt.Errorf("查询名称已存在，请换一个名字")
 		}
 		return nil, err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return nil, fmt.Errorf("query not found")
+		return nil, fmt.Errorf("要修改的查询不存在")
 	}
 	return &SavedQuery{ID: id, Engine: engine, Name: name, SQL: sqlText, UpdatedAt: now}, nil
 }
 
 func DeleteSavedQuery(id int64, engine string) error {
 	if id <= 0 {
-		return fmt.Errorf("id required")
+		return fmt.Errorf("缺少查询 ID")
 	}
 	res, err := Meta.Exec(`DELETE FROM saved_queries WHERE id = ? AND engine = ?`, id, engine)
 	if err != nil {
@@ -100,7 +100,7 @@ func DeleteSavedQuery(id int64, engine string) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("query not found")
+		return fmt.Errorf("要删除的查询不存在")
 	}
 	return nil
 }

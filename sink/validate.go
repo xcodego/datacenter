@@ -104,10 +104,10 @@ func resolveTarget(e engine.Engine) (*target, error) {
 	case t.typ == "rabbitmq":
 		t.rabbit, ok = engine.AsRabbitAccess(e)
 	default:
-		return nil, fmt.Errorf("sink destination type %q is not supported", t.typ)
+		return nil, fmt.Errorf("不支持的 SINK 目标类型：%q", t.typ)
 	}
 	if !ok {
-		return nil, fmt.Errorf("destination engine %q unavailable", t.name)
+		return nil, fmt.Errorf("目标引擎 %q 不可用", t.name)
 	}
 	return t, nil
 }
@@ -115,17 +115,17 @@ func resolveTarget(e engine.Engine) (*target, error) {
 func compileSQL(sqlText string) (jsonsql.Plan, []string, error) {
 	plan, err := jsonsql.New().Compile(sqlText)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid sink sql: %w", err)
+		return nil, nil, fmt.Errorf("SINK SQL 语法有误：%w", err)
 	}
 	if plan.HasStar() {
-		return nil, nil, fmt.Errorf("sink sql must not use SELECT *")
+		return nil, nil, fmt.Errorf("SINK SQL 不能使用 SELECT *，请明确写出每个输出字段")
 	}
 	cols := plan.Columns()
 	if len(cols) == 0 {
-		return nil, nil, fmt.Errorf("sink sql must project explicit columns")
+		return nil, nil, fmt.Errorf("SINK SQL 必须明确写出输出字段")
 	}
 	if cols[0] != "_op" {
-		return nil, nil, fmt.Errorf("sink sql first output column must be _op")
+		return nil, nil, fmt.Errorf("SINK SQL 的第一个输出字段必须是 _op")
 	}
 	return plan, cols, nil
 }
@@ -133,28 +133,28 @@ func compileSQL(sqlText string) (jsonsql.Plan, []string, error) {
 func checkRequiredCols(cols []string, uniqueID string) error {
 	uids := parseUniqueIDs(uniqueID)
 	if len(uids) == 0 {
-		return fmt.Errorf("unique_id must be one or more business output columns")
+		return fmt.Errorf("唯一键（unique_id）必须至少指定一个业务输出字段")
 	}
 	seenUID := map[string]struct{}{}
 	for _, id := range uids {
 		if id == "_op" {
-			return fmt.Errorf("unique_id must be a business output column, not _op")
+			return fmt.Errorf("唯一键（unique_id）不能填 _op，必须填业务字段")
 		}
 		if _, ok := seenUID[id]; ok {
-			return fmt.Errorf("duplicate column %q in unique_id", id)
+			return fmt.Errorf("唯一键（unique_id）里有重复字段：%q", id)
 		}
 		seenUID[id] = struct{}{}
 	}
 	seen := map[string]struct{}{}
 	for _, c := range cols {
 		if _, ok := seen[c]; ok {
-			return fmt.Errorf("duplicate output column %q in sink sql", c)
+			return fmt.Errorf("SINK SQL 里有重复的输出字段：%q", c)
 		}
 		seen[c] = struct{}{}
 	}
 	for _, id := range uids {
 		if _, ok := seen[id]; !ok {
-			return fmt.Errorf("unique_id %q must be an output column of sink sql", id)
+			return fmt.Errorf("唯一键字段 %q 必须出现在 SINK SQL 的输出字段里", id)
 		}
 	}
 	return nil
@@ -199,7 +199,7 @@ func validateKeyTemplate(tmpl string, cols []string) error {
 				continue
 			}
 		}
-		return fmt.Errorf("unknown column %q in sink key template", f)
+		return fmt.Errorf("Key 模板里引用了 SQL 中不存在的字段：%q", f)
 	}
 	return nil
 }
@@ -217,7 +217,7 @@ func validateTarget(ctx context.Context, t *target, table string, cols []string,
 		}
 		for _, c := range biz {
 			if _, ok := have[strings.ToLower(c)]; !ok {
-				return fmt.Errorf("unknown column %q in %s.%s", c, t.name, table)
+				return fmt.Errorf("目标表 %s.%s 里没有字段 %q", t.name, table, c)
 			}
 		}
 		// TiDB：创建下游时查出 AUTO_RANDOM 列（upsert 时忽略；unique_id 列除外）。
@@ -237,7 +237,7 @@ func validateTarget(ctx context.Context, t *target, table string, cols []string,
 		have["_id"] = struct{}{}
 		for _, c := range biz {
 			if _, ok := have[c]; !ok {
-				return fmt.Errorf("unknown column %q in %s.%s", c, t.name, table)
+				return fmt.Errorf("目标表 %s.%s 里没有字段 %q", t.name, table, c)
 			}
 		}
 	case t.mongo != nil:
@@ -255,11 +255,11 @@ func validateTarget(ctx context.Context, t *target, table string, cols []string,
 			return fmt.Errorf("check exchange on %s: %w", t.name, err)
 		}
 		if !ok {
-			return fmt.Errorf("exchange %s.%s doesn't exist", t.name, table)
+			return fmt.Errorf("Exchange %s.%s 不存在", t.name, table)
 		}
 		return validateKeyTemplate(keyTmpl, cols)
 	default:
-		return fmt.Errorf("sink destination type %q is not supported", t.typ)
+		return fmt.Errorf("不支持的 SINK 目标类型：%q", t.typ)
 	}
 	return nil
 }
@@ -332,7 +332,7 @@ func sqlTableColumnTypes(ctx context.Context, t *target, table string) (map[stri
 		return nil, fmt.Errorf("read columns on %s: %w", t.name, err)
 	}
 	if len(have) == 0 {
-		return nil, fmt.Errorf("table %s.%s doesn't exist", t.name, table)
+		return nil, fmt.Errorf("目标表 %s.%s 不存在", t.name, table)
 	}
 	return have, nil
 }
@@ -344,7 +344,7 @@ type esField struct {
 // esIndexFields 读取 index mapping，返回字段路径集合（对象字段展开为 a.b，同时保留 a）。
 func esIndexFields(ctx context.Context, t *target, index string) (map[string]struct{}, error) {
 	if index == "" || strings.ContainsAny(index, "*,") {
-		return nil, fmt.Errorf("index %s.%s doesn't exist", t.name, index)
+		return nil, fmt.Errorf("目标索引 %s.%s 不存在", t.name, index)
 	}
 	c := t.es.ESClient()
 	res, err := c.Indices.GetMapping(c.Indices.GetMapping.WithContext(ctx), c.Indices.GetMapping.WithIndex(index))
@@ -354,7 +354,7 @@ func esIndexFields(ctx context.Context, t *target, index string) (map[string]str
 	defer res.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 64<<20))
 	if res.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("index %s.%s doesn't exist", t.name, index)
+		return nil, fmt.Errorf("目标索引 %s.%s 不存在", t.name, index)
 	}
 	if res.IsError() {
 		return nil, fmt.Errorf("read mapping on %s: %s %s", t.name, res.Status(), strings.TrimSpace(string(body)))
@@ -393,7 +393,7 @@ func mongoTarget(t *target, table string) (string, string, error) {
 	}
 	db, coll := splitQualified(table)
 	if db == "" {
-		return "", "", fmt.Errorf("mongo engine %q has no database; use db.collection as dst_table", t.name)
+		return "", "", fmt.Errorf("Mongo 引擎 %q 没有配置默认库，目标表请写成 库名.集合名", t.name)
 	}
 	return db, coll, nil
 }
@@ -408,7 +408,7 @@ func mongoCheckCollection(ctx context.Context, t *target, table string) error {
 		return fmt.Errorf("check collection on %s: %w", t.name, err)
 	}
 	if len(names) == 0 {
-		return fmt.Errorf("collection %s.%s doesn't exist", t.name, table)
+		return fmt.Errorf("目标集合 %s.%s 不存在", t.name, table)
 	}
 	return nil
 }

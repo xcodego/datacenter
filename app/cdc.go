@@ -16,8 +16,8 @@ const (
 )
 
 var (
-	ErrCDCExists   = errors.New("cdc already exists")
-	ErrCDCNotFound = errors.New("cdc not found")
+	ErrCDCExists   = errors.New("CDC 任务名称已存在")
+	ErrCDCNotFound = errors.New("CDC 任务不存在")
 )
 
 // CDCConfig 是一条 CDC 任务定义。

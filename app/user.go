@@ -112,10 +112,10 @@ func ListUsers() ([]User, error) {
 
 func CreateUser(username, password, role string) (*User, error) {
 	if username == "" || password == "" {
-		return nil, fmt.Errorf("username and password required")
+		return nil, fmt.Errorf("用户名和密码都不能为空")
 	}
 	if role != RoleAdmin && role != RoleUser {
-		return nil, fmt.Errorf("invalid role")
+		return nil, fmt.Errorf("角色不对，只能是 admin 或 user")
 	}
 	hash, err := HashPassword(password)
 	if err != nil {
@@ -137,13 +137,13 @@ func UpdateUser(id int64, role *string, enabled *bool) error {
 		return err
 	}
 	if u == nil {
-		return fmt.Errorf("user not found")
+		return fmt.Errorf("用户不存在")
 	}
 	newRole := u.Role
 	newEnabled := u.Enabled
 	if role != nil {
 		if *role != RoleAdmin && *role != RoleUser {
-			return fmt.Errorf("invalid role")
+			return fmt.Errorf("角色不对，只能是 admin 或 user")
 		}
 		newRole = *role
 	}
@@ -156,7 +156,7 @@ func UpdateUser(id int64, role *string, enabled *bool) error {
 			return err
 		}
 		if n <= 1 {
-			return fmt.Errorf("cannot demote or disable the last admin")
+			return fmt.Errorf("至少要保留一个启用的管理员，不能降级或禁用最后一个管理员")
 		}
 	}
 	en := 0
@@ -169,7 +169,7 @@ func UpdateUser(id int64, role *string, enabled *bool) error {
 
 func ResetUserPassword(id int64, password string) error {
 	if password == "" {
-		return fmt.Errorf("password required")
+		return fmt.Errorf("密码不能为空")
 	}
 	hash, err := HashPassword(password)
 	if err != nil {
@@ -195,14 +195,14 @@ func SetUserTOTP(id int64, secret string, enabled bool) error {
 
 func DeleteUser(id, actorID int64) error {
 	if id == actorID {
-		return fmt.Errorf("cannot delete yourself")
+		return fmt.Errorf("不能删除当前登录的自己")
 	}
 	u, err := GetUserByID(id)
 	if err != nil {
 		return err
 	}
 	if u == nil {
-		return fmt.Errorf("user not found")
+		return fmt.Errorf("用户不存在")
 	}
 	if u.Role == RoleAdmin {
 		n, err := countAdmins()
@@ -210,7 +210,7 @@ func DeleteUser(id, actorID int64) error {
 			return err
 		}
 		if n <= 1 {
-			return fmt.Errorf("cannot delete the last admin")
+			return fmt.Errorf("不能删除最后一个管理员")
 		}
 	}
 	_, err = Meta.Exec(`DELETE FROM users WHERE id = ?`, id)

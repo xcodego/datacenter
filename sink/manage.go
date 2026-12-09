@@ -188,7 +188,7 @@ func requireRegistry() (*engine.Registry, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if reg == nil {
-		return nil, fmt.Errorf("sink registry not ready")
+		return nil, fmt.Errorf("SINK 服务还没准备好，请稍后再试")
 	}
 	return reg, nil
 }
@@ -237,25 +237,25 @@ func create(ctx context.Context, req CreateRequest, status string) error {
 		offsetSpec = "earliest"
 	}
 	if name == "" || srcName == "" || srcTopic == "" {
-		return fmt.Errorf("name, src_engine, src_topic required")
+		return fmt.Errorf("任务名称、源引擎和源 Topic 都必须填写")
 	}
 	if sqlText == "" || uniqueID == "" {
-		return fmt.Errorf("sql and unique_id required")
+		return fmt.Errorf("SQL 和唯一键（unique_id）都必须填写")
 	}
 	if strings.HasPrefix(srcTopic, "__") {
-		return fmt.Errorf("internal kafka topic is not allowed")
+		return fmt.Errorf("不能使用 Kafka 内置 Topic（__ 开头）")
 	}
 	if req.BatchSize < 0 || req.BatchMS < 0 {
-		return fmt.Errorf("batch_size and batch_ms must be positive")
+		return fmt.Errorf("批次大小（batch_size）和批次时间（batch_ms）必须大于 0")
 	}
 
 	srcEng, ok := r.Get(srcName)
 	if !ok {
-		return fmt.Errorf("source engine %q not found", srcName)
+		return fmt.Errorf("找不到源引擎 %q", srcName)
 	}
 	srcKafka, ok := engine.AsKafkaAccess(srcEng)
 	if !ok || srcEng.Type() != "kafka" {
-		return fmt.Errorf("sink source %q type %q not supported, want kafka", srcName, srcEng.Type())
+		return fmt.Errorf("SINK 源引擎 %q 类型是 %q，必须是 kafka", srcName, srcEng.Type())
 	}
 
 	_, cols, err := compileSQL(sqlText)
@@ -280,7 +280,7 @@ func create(ctx context.Context, req CreateRequest, status string) error {
 	_, err = srcKafka.TopicPartitions(qctx, srcTopic)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("source topic %q: %w", srcTopic, err)
+		return fmt.Errorf("源 Topic %q 不可用：%w", srcTopic, err)
 	}
 
 	outTopic := app.SinkOutputTopic(name)
@@ -288,7 +288,7 @@ func create(ctx context.Context, req CreateRequest, status string) error {
 	err = srcKafka.EnsureTopic(qctx, outTopic, topicParts, topicRepl, retMS, retBytes)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("ensure output topic %q: %w", outTopic, err)
+		return fmt.Errorf("准备投射输出 Topic %q 失败：%w", outTopic, err)
 	}
 
 	downs := legacyDownstreams(req)
@@ -300,7 +300,7 @@ func create(ctx context.Context, req CreateRequest, status string) error {
 			downs[i].Name = dn
 		}
 		if _, ok := seenDown[dn]; ok {
-			return fmt.Errorf("duplicate downstream name %q", dn)
+			return fmt.Errorf("下游名称重复：%q", dn)
 		}
 		seenDown[dn] = struct{}{}
 		if err := validateDownstreamRequest(ctx, r, cols, downs[i]); err != nil {
@@ -325,7 +325,7 @@ func create(ctx context.Context, req CreateRequest, status string) error {
 	}
 	if err := app.AddSink(ctx, cfg); err != nil {
 		if errors.Is(err, app.ErrSinkExists) {
-			return fmt.Errorf("sink %q already exists", name)
+			return fmt.Errorf("SINK 任务 %q 已存在", name)
 		}
 		return err
 	}
@@ -342,7 +342,7 @@ func create(ctx context.Context, req CreateRequest, status string) error {
 	cancel()
 	if err != nil {
 		_ = app.DeleteSink(ctx, name)
-		return fmt.Errorf("init sink consumer offset: %w", err)
+		return fmt.Errorf("初始化 SINK 消费位点失败：%w", err)
 	}
 
 	createdDowns := make([]app.SinkDownstream, 0, len(downs))
@@ -384,34 +384,34 @@ func validateDownstreamRequest(ctx context.Context, r *engine.Registry, cols []s
 	dstTable := strings.TrimSpace(req.DstTable)
 	keyTmpl := strings.TrimSpace(req.KeyTemplate)
 	if dstName == "" {
-		return fmt.Errorf("dst_engine required")
+		return fmt.Errorf("请选择目标引擎")
 	}
 	dstEng, ok := r.Get(dstName)
 	if !ok {
-		return fmt.Errorf("destination engine %q not found", dstName)
+		return fmt.Errorf("找不到目标引擎 %q", dstName)
 	}
 	dstType := dstEng.Type()
 	if !supportedDst(dstType) {
-		return fmt.Errorf("sink destination %q type %q not supported", dstName, dstType)
+		return fmt.Errorf("不支持的 SINK 目标引擎 %q（类型：%q）", dstName, dstType)
 	}
 	t, err := resolveTarget(dstEng)
 	if err != nil {
 		return err
 	}
 	if needsTable(dstType) && dstTable == "" {
-		return fmt.Errorf("sink destination type %q requires dst_table (table/collection/index/topic/exchange)", dstType)
+		return fmt.Errorf("目标类型 %q 必须填写目标表（表名/集合/索引/Topic/Exchange）", dstType)
 	}
 	if keyRequired(dstType) && keyTmpl == "" {
-		return fmt.Errorf("sink destination type %q requires key_template", dstType)
+		return fmt.Errorf("目标类型 %q 必须填写 Key 模板", dstType)
 	}
 	if keyTmpl != "" && !keyAllowed(dstType) {
-		return fmt.Errorf("key_template is not supported for destination type %q", dstType)
+		return fmt.Errorf("目标类型 %q 不支持填写 Key 模板", dstType)
 	}
 	if _, err := normalizeRedisKeyType(dstType, req.KeyType); err != nil {
 		return err
 	}
 	if t.kafka != nil && strings.HasPrefix(dstTable, "__") {
-		return fmt.Errorf("internal kafka topic is not allowed")
+		return fmt.Errorf("不能使用 Kafka 内置 Topic（__ 开头）")
 	}
 	if t.kafka != nil {
 		if _, _, err := normalizeRetention(req.RetentionMS, req.RetentionBytes); err != nil {
@@ -439,7 +439,7 @@ func addDownstreamLocked(ctx context.Context, r *engine.Registry, sink app.SinkC
 	}
 	dstEng, ok := r.Get(dstName)
 	if !ok {
-		return app.SinkDownstream{}, fmt.Errorf("destination engine %q not found", dstName)
+		return app.SinkDownstream{}, fmt.Errorf("找不到目标引擎 %q", dstName)
 	}
 	dstType := dstEng.Type()
 	t, err := resolveTarget(dstEng)
@@ -467,7 +467,7 @@ func addDownstreamLocked(ctx context.Context, r *engine.Registry, sink app.SinkC
 		err = t.kafka.EnsureTopic(qctx, dstTable, topicParts, topicRepl, retMS, retBytes)
 		cancel()
 		if err != nil {
-			return app.SinkDownstream{}, fmt.Errorf("ensure destination topic %q: %w", dstTable, err)
+			return app.SinkDownstream{}, fmt.Errorf("准备目标 Topic %q 失败：%w", dstTable, err)
 		}
 	}
 
@@ -477,11 +477,11 @@ func addDownstreamLocked(ctx context.Context, r *engine.Registry, sink app.SinkC
 	}
 	srcEng, ok := r.Get(sink.SrcDB)
 	if !ok {
-		return app.SinkDownstream{}, fmt.Errorf("source engine %q not found", sink.SrcDB)
+		return app.SinkDownstream{}, fmt.Errorf("找不到源引擎 %q", sink.SrcDB)
 	}
 	srcKafka, ok := engine.AsKafkaAccess(srcEng)
 	if !ok {
-		return app.SinkDownstream{}, fmt.Errorf("source kafka %q unavailable", sink.SrcDB)
+		return app.SinkDownstream{}, fmt.Errorf("源 Kafka %q 不可用", sink.SrcDB)
 	}
 	outTopic := app.SinkOutputTopic(sink.Name)
 	group := app.SinkDownstreamConsumerGroup(sink.Name, name)
@@ -492,7 +492,7 @@ func addDownstreamLocked(ctx context.Context, r *engine.Registry, sink app.SinkC
 	}
 	cancel()
 	if err != nil {
-		return app.SinkDownstream{}, fmt.Errorf("init downstream consumer offset: %w", err)
+		return app.SinkDownstream{}, fmt.Errorf("初始化下游消费位点失败：%w", err)
 	}
 
 	ds := app.SinkDownstream{
@@ -514,7 +514,7 @@ func addDownstreamLocked(ctx context.Context, r *engine.Registry, sink app.SinkC
 	}
 	if err := app.AddSinkDownstream(ctx, ds); err != nil {
 		if errors.Is(err, app.ErrSinkDownstreamExists) {
-			return app.SinkDownstream{}, fmt.Errorf("sink downstream %q/%q already exists", sink.Name, name)
+			return app.SinkDownstream{}, fmt.Errorf("下游 %q/%q 已存在", sink.Name, name)
 		}
 		return app.SinkDownstream{}, err
 	}
@@ -537,11 +537,11 @@ func AddDownstream(ctx context.Context, req AddDownstreamRequest) error {
 
 	sinkName := strings.ToLower(strings.TrimSpace(req.SinkName))
 	if sinkName == "" {
-		return fmt.Errorf("sink_name required")
+		return fmt.Errorf("请填写 SINK 名称")
 	}
 	sink, err := app.GetSink(ctx, sinkName)
 	if errors.Is(err, app.ErrSinkNotFound) {
-		return fmt.Errorf("sink %q not found", sinkName)
+		return fmt.Errorf("SINK 任务 %q 不存在", sinkName)
 	}
 	if err != nil {
 		return err
@@ -559,7 +559,7 @@ func AddDownstream(ctx context.Context, req AddDownstreamRequest) error {
 	}
 	dreq := req.DownstreamRequest
 	if strings.TrimSpace(dreq.Name) == "" {
-		return fmt.Errorf("downstream name required")
+		return fmt.Errorf("请填写下游名称")
 	}
 	if err := validateDownstreamRequest(ctx, r, cols, dreq); err != nil {
 		return err
@@ -594,10 +594,10 @@ func DropDownstream(ctx context.Context, req DropDownstreamRequest) error {
 	sinkName := strings.ToLower(strings.TrimSpace(req.SinkName))
 	name := strings.ToLower(strings.TrimSpace(req.Name))
 	if sinkName == "" || name == "" {
-		return fmt.Errorf("sink_name and name required")
+		return fmt.Errorf("请填写 SINK 名称和下游名称")
 	}
 	if _, err := app.GetSinkDownstream(ctx, sinkName, name); errors.Is(err, app.ErrSinkDownstreamNotFound) {
-		return fmt.Errorf("sink downstream %q/%q not found", sinkName, name)
+		return fmt.Errorf("下游 %q/%q 不存在", sinkName, name)
 	} else if err != nil {
 		return err
 	}
@@ -637,11 +637,11 @@ func PauseDownstream(ctx context.Context, req DownstreamNameRequest) error {
 	sinkName := strings.ToLower(strings.TrimSpace(req.SinkName))
 	name := strings.ToLower(strings.TrimSpace(req.Name))
 	if sinkName == "" || name == "" {
-		return fmt.Errorf("sink_name and name required")
+		return fmt.Errorf("请填写 SINK 名称和下游名称")
 	}
 	ds, err := app.GetSinkDownstream(ctx, sinkName, name)
 	if errors.Is(err, app.ErrSinkDownstreamNotFound) {
-		return fmt.Errorf("sink downstream %q/%q not found", sinkName, name)
+		return fmt.Errorf("下游 %q/%q 不存在", sinkName, name)
 	}
 	if err != nil {
 		return err
@@ -665,18 +665,18 @@ func ResumeDownstream(ctx context.Context, req DownstreamNameRequest) error {
 	sinkName := strings.ToLower(strings.TrimSpace(req.SinkName))
 	name := strings.ToLower(strings.TrimSpace(req.Name))
 	if sinkName == "" || name == "" {
-		return fmt.Errorf("sink_name and name required")
+		return fmt.Errorf("请填写 SINK 名称和下游名称")
 	}
 	sink, err := app.GetSink(ctx, sinkName)
 	if errors.Is(err, app.ErrSinkNotFound) {
-		return fmt.Errorf("sink %q not found", sinkName)
+		return fmt.Errorf("SINK 任务 %q 不存在", sinkName)
 	}
 	if err != nil {
 		return err
 	}
 	ds, err := app.GetSinkDownstream(ctx, sinkName, name)
 	if errors.Is(err, app.ErrSinkDownstreamNotFound) {
-		return fmt.Errorf("sink downstream %q/%q not found", sinkName, name)
+		return fmt.Errorf("下游 %q/%q 不存在", sinkName, name)
 	}
 	if err != nil {
 		return err
@@ -713,12 +713,12 @@ func UpdateSQL(ctx context.Context, req UpdateSQLRequest) error {
 	name := strings.ToLower(strings.TrimSpace(req.Name))
 	sqlText := strings.TrimSpace(req.SQL)
 	if name == "" || sqlText == "" {
-		return fmt.Errorf("name and sql required")
+		return fmt.Errorf("请填写任务名称和 SQL")
 	}
 
 	cfg, err := app.GetSink(ctx, name)
 	if errors.Is(err, app.ErrSinkNotFound) {
-		return fmt.Errorf("sink %q not found", name)
+		return fmt.Errorf("SINK 任务 %q 不存在", name)
 	}
 	if err != nil {
 		return err
@@ -747,14 +747,14 @@ func UpdateSQL(ctx context.Context, req UpdateSQLRequest) error {
 	for _, ds := range downs {
 		dstEng, ok := r.Get(ds.DstDB)
 		if !ok {
-			return fmt.Errorf("destination engine %q not found", ds.DstDB)
+			return fmt.Errorf("找不到目标引擎 %q", ds.DstDB)
 		}
 		t, err := resolveTarget(dstEng)
 		if err != nil {
 			return err
 		}
 		if err := validateTarget(ctx, t, ds.DstTable, cols, ds.KeyTemplate); err != nil {
-			return fmt.Errorf("downstream %q: %w", ds.Name, err)
+			return fmt.Errorf("下游 %q 校验失败：%w", ds.Name, err)
 		}
 	}
 
@@ -856,7 +856,7 @@ func pause(ctx context.Context, name, scope string) error {
 	}
 	cfg, err := app.GetSink(ctx, name)
 	if errors.Is(err, app.ErrSinkNotFound) {
-		return fmt.Errorf("sink %q not found", name)
+		return fmt.Errorf("SINK 任务 %q 不存在", name)
 	}
 	if err != nil {
 		return err
@@ -900,7 +900,7 @@ func resume(ctx context.Context, name, scope string) error {
 	}
 	cfg, err := app.GetSink(ctx, name)
 	if errors.Is(err, app.ErrSinkNotFound) {
-		return fmt.Errorf("sink %q not found", name)
+		return fmt.Errorf("SINK 任务 %q 不存在", name)
 	}
 	if err != nil {
 		return err
@@ -954,7 +954,7 @@ func drop(ctx context.Context, name string, deleteGroup bool) error {
 	name = strings.ToLower(strings.TrimSpace(name))
 	cfg, err := app.GetSink(ctx, name)
 	if errors.Is(err, app.ErrSinkNotFound) {
-		return fmt.Errorf("sink %q not found", name)
+		return fmt.Errorf("SINK 任务 %q 不存在", name)
 	}
 	if err != nil {
 		return err
@@ -1124,10 +1124,10 @@ func Import(ctx context.Context, bundle ExportBundle, overwrite bool) ([]ImportR
 	defer manageMu.Unlock()
 
 	if bundle.Version != 0 && bundle.Version != 1 && bundle.Version != 2 {
-		return nil, fmt.Errorf("unsupported export version %d", bundle.Version)
+		return nil, fmt.Errorf("不支持的导出文件版本：%d", bundle.Version)
 	}
 	if len(bundle.Sinks) == 0 {
-		return nil, fmt.Errorf("sinks empty")
+		return nil, fmt.Errorf("导入内容里没有任何 SINK 任务")
 	}
 	results := make([]ImportResult, 0, len(bundle.Sinks))
 	for _, item := range bundle.Sinks {

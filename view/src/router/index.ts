@@ -34,6 +34,12 @@ const router = createRouter({
           meta: { title: 'SINK 管理' },
         },
         {
+          path: 'task',
+          name: 'task',
+          component: () => import('@/views/Task.vue'),
+          meta: { title: 'TASK 管理' },
+        },
+        {
           path: 'engine/:name',
           name: 'engine',
           component: () => import('@/views/Engine.vue'),
