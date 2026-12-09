@@ -35,6 +35,13 @@ engines:
     host: 127.0.0.1:7001,127.0.0.1:7002,127.0.0.1:7003
     password: your_password
 
+  - name: redis_cluster_2
+    type: redis_cluster
+    host: 127.0.0.1:7001
+    password: your_password
+    host_from: 127.0.0.1
+    host_to: 127.0.0.1
+
   - name: elasticsearch
     type: elasticsearch
     host: 127.0.0.1:9200

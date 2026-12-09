@@ -179,3 +179,38 @@ func TestNormalizeRedisStructuredResults(t *testing.T) {
 		}
 	})
 }
+
+func TestRedisClusterAddrMap(t *testing.T) {
+	t.Run("preserve port on same host with single seed", func(t *testing.T) {
+		m := &redisClusterAddrMap{
+			byAdvert: map[string]string{
+				"172.23.63.176:7001": "8.221.139.218:7001",
+				"172.23.63.176:0":    "8.221.139.218:7001",
+			},
+			byHost: map[string]string{
+				"172.23.63.176": "8.221.139.218",
+			},
+		}
+		if got := m.mapAddr("172.23.63.176:7001"); got != "8.221.139.218:7001" {
+			t.Fatalf("7001 = %q", got)
+		}
+		if got := m.mapAddr("172.23.63.176:7003"); got != "8.221.139.218:7003" {
+			t.Fatalf("7003 = %q, want 8.221.139.218:7003", got)
+		}
+		if got := m.mapAddr("172.23.63.176:0"); got != "8.221.139.218:7001" {
+			t.Fatalf(":0 = %q", got)
+		}
+	})
+
+	t.Run("explicit host_from and host_to", func(t *testing.T) {
+		m := &redisClusterAddrMap{
+			hostFrom: "172.23.63.176",
+			hostTo:   "8.221.139.218",
+			byAdvert: map[string]string{},
+			byHost:   map[string]string{},
+		}
+		if got := m.mapAddr("172.23.63.176:7003"); got != "8.221.139.218:7003" {
+			t.Fatalf("got = %q, want 8.221.139.218:7003", got)
+		}
+	})
+}

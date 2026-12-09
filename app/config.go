@@ -12,6 +12,8 @@ type DataSource struct {
 	Type     string      `yaml:"type"`
 	Host     string      `yaml:"host"` // host, host:port, or comma-separated host:port list
 	Port     int         `yaml:"port"` // optional; used only when Host has no port
+	HostFrom string      `yaml:"host_from"`
+	HostTo   string      `yaml:"host_to"`
 	User     string      `yaml:"user"`
 	Password string      `yaml:"password"`
 	Database string      `yaml:"database"`
@@ -125,6 +127,12 @@ func (d DataSource) MaskedInfo() map[string]any {
 	}
 	if d.Port > 0 {
 		info["port"] = d.Port
+	}
+	if d.HostFrom != "" {
+		info["host_from"] = d.HostFrom
+	}
+	if d.HostTo != "" {
+		info["host_to"] = d.HostTo
 	}
 	if d.Database != "" {
 		info["database"] = d.Database

@@ -6,8 +6,9 @@ cd "$ROOT_DIR"
 
 echo "==> 1/2 构建前端 (view/)..."
 cd "$ROOT_DIR/view"
-if [ ! -d "node_modules" ]; then
+if [ ! -d "node_modules" ] || [ ! -f "node_modules/.package-lock.json" ] || [ "package.json" -nt "node_modules/.package-lock.json" ] || [ "package-lock.json" -nt "node_modules/.package-lock.json" ]; then
   npm install
+  touch "node_modules/.package-lock.json"
 fi
 npm run build
 

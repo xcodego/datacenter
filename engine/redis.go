@@ -32,7 +32,7 @@ func newRedis(name string, ds app.DataSource, cluster bool) (*redisEngine, error
 	}
 	var client redis.UniversalClient
 	if cluster {
-		client, err = newRedisClusterClient(addrs, ds.User, ds.Password, tlsCfg)
+		client, err = newRedisClusterClient(addrs, ds.User, ds.Password, tlsCfg, ds.HostFrom, ds.HostTo)
 		if err != nil {
 			return nil, err
 		}
@@ -53,13 +53,18 @@ func newRedis(name string, ds app.DataSource, cluster bool) (*redisEngine, error
 }
 
 // newRedisClusterClient builds a cluster client that remaps advertised node
-// addresses (Docker hostname / internal IP / :0 noaddr) back to the configured
-// seed host:ports. Redis-in-Docker often announces unreachable endpoints.
-func newRedisClusterClient(seeds []string, user, password string, tlsCfg *tls.Config) (*redis.ClusterClient, error) {
+// addresses (Docker hostname / internal IP / :0 noaddr) back to reachable
+// host:ports. Supports explicit host_from -> host_to rewriting as well as
+// automatic seed-host mapping while preserving each node's port.
+func newRedisClusterClient(seeds []string, user, password string, tlsCfg *tls.Config, hostFrom, hostTo string) (*redis.ClusterClient, error) {
 	if len(seeds) == 0 {
 		return nil, fmt.Errorf("no redis cluster addrs")
 	}
-	mapper := &redisClusterAddrMap{seeds: append([]string(nil), seeds...)}
+	mapper := &redisClusterAddrMap{
+		seeds:    append([]string(nil), seeds...),
+		hostFrom: strings.TrimSpace(hostFrom),
+		hostTo:   strings.TrimSpace(hostTo),
+	}
 	if err := mapper.refresh(user, password, tlsCfg); err != nil {
 		return nil, err
 	}
@@ -87,16 +92,21 @@ func newRedisClusterClient(seeds []string, user, password string, tlsCfg *tls.Co
 type redisClusterAddrMap struct {
 	mu       sync.RWMutex
 	seeds    []string
+	hostFrom string
+	hostTo   string
 	byID     map[string]string // node id -> seed addr
-	byAdvert map[string]string // advertised addr/host -> seed addr
+	byAdvert map[string]string // exact advertised host:port (or host:0) -> seed addr
+	byHost   map[string]string // advertised host -> seed host (port preserved)
 }
 
 func (m *redisClusterAddrMap) refresh(user, password string, tlsCfg *tls.Config) error {
 	byID := map[string]string{}
 	byAdvert := map[string]string{}
+	byHost := map[string]string{}
 	var last error
 	ok := 0
 	for _, seed := range m.seeds {
+		seedHost, _, _ := net.SplitHostPort(seed)
 		cli := redis.NewClient(&redis.Options{
 			Addr:      seed,
 			Username:  user,
@@ -134,8 +144,10 @@ func (m *redisClusterAddrMap) refresh(user, password string, tlsCfg *tls.Config)
 				hostname = strings.Split(rest, ",")[0]
 			}
 			if hostname != "" {
-				byAdvert[hostname] = seed
 				byAdvert[hostname+":0"] = seed
+				if seedHost != "" {
+					byHost[hostname] = seedHost
+				}
 				if hp := hostPortOnly(hostPart); hp != "" && !strings.HasPrefix(hp, ":") {
 					// also map hostname with announced port
 					if _, p, err := net.SplitHostPort(hp); err == nil {
@@ -146,8 +158,10 @@ func (m *redisClusterAddrMap) refresh(user, password string, tlsCfg *tls.Config)
 			if hp := hostPortOnly(hostPart); hp != "" {
 				byAdvert[hp] = seed
 				if h, _, err := net.SplitHostPort(hp); err == nil && h != "" {
-					byAdvert[h] = seed
 					byAdvert[net.JoinHostPort(h, "0")] = seed
+					if seedHost != "" {
+						byHost[h] = seedHost
+					}
 				}
 			}
 			ok++
@@ -162,6 +176,7 @@ func (m *redisClusterAddrMap) refresh(user, password string, tlsCfg *tls.Config)
 	m.mu.Lock()
 	m.byID = byID
 	m.byAdvert = byAdvert
+	m.byHost = byHost
 	m.mu.Unlock()
 	return nil
 }
@@ -185,19 +200,18 @@ func (m *redisClusterAddrMap) mapAddr(addr string) string {
 		if mapped, ok := m.byAdvert[net.JoinHostPort(host, port)]; ok {
 			return mapped
 		}
-		if mapped, ok := m.byAdvert[host]; ok {
-			return mapped
-		}
 		if port == "0" || port == "" {
-			if mapped, ok := m.byAdvert[host]; ok {
-				return mapped
-			}
 			if mapped, ok := m.byAdvert[host+":0"]; ok {
 				return mapped
 			}
+			return addr
 		}
-	} else if mapped, ok := m.byAdvert[addr]; ok {
-		return mapped
+		if m.hostFrom != "" && m.hostTo != "" && host == m.hostFrom {
+			return net.JoinHostPort(m.hostTo, port)
+		}
+		if mappedHost, ok := m.byHost[host]; ok && mappedHost != "" {
+			return net.JoinHostPort(mappedHost, port)
+		}
 	}
 	return addr
 }
