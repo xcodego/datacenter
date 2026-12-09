@@ -8,17 +8,18 @@ import (
 
 // DataSource holds connection settings for one configured engine.
 type DataSource struct {
-	Name     string      `yaml:"name"`
-	Type     string      `yaml:"type"`
-	Host     string      `yaml:"host"` // host, host:port, or comma-separated host:port list
-	Port     int         `yaml:"port"` // optional; used only when Host has no port
-	HostFrom string      `yaml:"host_from"`
-	HostTo   string      `yaml:"host_to"`
-	User     string      `yaml:"user"`
-	Password string      `yaml:"password"`
-	Database string      `yaml:"database"`
-	Region   string      `yaml:"region"`
-	TLS      TLSSettings `yaml:"tls"`
+	Name          string      `yaml:"name"`
+	Type          string      `yaml:"type"`
+	Host          string      `yaml:"host"` // host, host:port, or comma-separated host:port list
+	Port          int         `yaml:"port"` // optional; used only when Host has no port
+	HostFrom      string      `yaml:"host_from"`
+	HostTo        string      `yaml:"host_to"`
+	User          string      `yaml:"user"`
+	Password      string      `yaml:"password"`
+	SASLMechanism string      `yaml:"sasl_mechanism"`
+	Database      string      `yaml:"database"`
+	Region        string      `yaml:"region"`
+	TLS           TLSSettings `yaml:"tls"`
 }
 
 // Addr returns the first host:port. Host may already include a port
@@ -139,6 +140,9 @@ func (d DataSource) MaskedInfo() map[string]any {
 	}
 	if d.Region != "" {
 		info["region"] = d.Region
+	}
+	if d.SASLMechanism != "" {
+		info["sasl_mechanism"] = d.SASLMechanism
 	}
 	if d.TLS.Enabled {
 		info["tls"] = true

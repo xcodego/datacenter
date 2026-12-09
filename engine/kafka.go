@@ -17,6 +17,7 @@ import (
 	"github.com/segmentio/kafka-go"
 	"github.com/segmentio/kafka-go/sasl"
 	"github.com/segmentio/kafka-go/sasl/plain"
+	"github.com/segmentio/kafka-go/sasl/scram"
 )
 
 type kafkaOffsetSample struct {
@@ -46,7 +47,24 @@ func newKafka(name string, ds app.DataSource) (*kafkaEngine, error) {
 	}
 	var mech sasl.Mechanism
 	if ds.User != "" || ds.Password != "" {
-		mech = plain.Mechanism{Username: ds.User, Password: ds.Password}
+		switch strings.ToUpper(strings.TrimSpace(ds.SASLMechanism)) {
+		case "PLAIN":
+			mech = plain.Mechanism{Username: ds.User, Password: ds.Password}
+		case "SCRAM-SHA-256", "SCRAM_SHA_256":
+			m, err := scram.Mechanism(scram.SHA256, ds.User, ds.Password)
+			if err != nil {
+				return nil, fmt.Errorf("kafka scram-sha-256: %w", err)
+			}
+			mech = m
+		case "", "SCRAM-SHA-512", "SCRAM_SHA_512":
+			m, err := scram.Mechanism(scram.SHA512, ds.User, ds.Password)
+			if err != nil {
+				return nil, fmt.Errorf("kafka scram-sha-512: %w", err)
+			}
+			mech = m
+		default:
+			return nil, fmt.Errorf("unsupported kafka sasl_mechanism %q (supported: PLAIN, SCRAM-SHA-256, SCRAM-SHA-512)", ds.SASLMechanism)
+		}
 	}
 	dialer := &kafka.Dialer{
 		Timeout:       10 * time.Second,
