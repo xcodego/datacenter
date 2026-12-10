@@ -205,7 +205,7 @@ func validateKeyTemplate(tmpl string, cols []string) error {
 }
 
 // validateTarget 在创建时校验目标对象存在与输出列覆盖。
-func validateTarget(ctx context.Context, t *target, table string, cols []string, keyTmpl string) error {
+func validateTarget(ctx context.Context, t *target, table string, cols []string, keyTmpl, keyType string) error {
 	qctx, cancel := context.WithTimeout(ctx, validateTimeout)
 	defer cancel()
 	biz := businessCols(cols)
@@ -248,7 +248,13 @@ func validateTarget(ctx context.Context, t *target, table string, cols []string,
 		// kafka 下游 topic 由 EnsureTopic 按需创建；此处只校验 key 模板
 		return validateKeyTemplate(keyTmpl, cols)
 	case t.redis != nil:
-		return validateKeyTemplate(keyTmpl, cols)
+		if err := validateKeyTemplate(keyTmpl, cols); err != nil {
+			return err
+		}
+		if strings.EqualFold(strings.TrimSpace(keyType), "zset") {
+			return validateRedisZSetCols(biz)
+		}
+		return nil
 	case t.rabbit != nil:
 		ok, err := t.rabbit.ExchangeExists(qctx, table)
 		if err != nil {

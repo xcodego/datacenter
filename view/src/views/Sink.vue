@@ -252,6 +252,14 @@
             v-if="viewDownDstType === 'redis' || viewDownDstType === 'redis_cluster'"
             label="Key 类型"
           >{{ viewDownRow.key_type || 'string' }}</el-descriptions-item>
+          <el-descriptions-item
+            v-if="(viewDownDstType === 'redis' || viewDownDstType === 'redis_cluster') && viewDownRow.key_type === 'zset'"
+            label="ZSet 模式"
+          >{{ viewDownRow.zset_mode === 'nx' ? '不存在才设置 (NX)' : '更新 score' }}</el-descriptions-item>
+          <el-descriptions-item
+            v-if="(viewDownDstType === 'redis' || viewDownDstType === 'redis_cluster') && viewDownRow.key_type === 'list'"
+            label="List 模式"
+          >{{ viewDownRow.list_mode === 'lpush' ? 'LPush' : 'RPush' }}</el-descriptions-item>
           <el-descriptions-item label="Enable Delete">
             <el-tag size="small" :type="viewDownRow.enable_delete ? 'danger' : 'info'">
               {{ viewDownRow.enable_delete ? 'on' : 'off' }}
@@ -575,15 +583,41 @@
         <el-form-item v-if="downDstKeyAllowed" label="Key 模板" :required="downDstKeyRequired">
           <div v-if="downDstKeyRequired" style="display:flex;gap:8px;width:100%">
             <el-input v-model="downForm.key_template" :placeholder="downDstKeyPlaceholder" style="flex:1" />
-            <el-select v-model="downForm.key_type" style="width:120px" placeholder="Key 类型">
+            <el-select v-model="downForm.key_type" style="width:120px" placeholder="Key 类型" @change="onDownKeyTypeChange">
               <el-option label="string" value="string" />
               <el-option label="hash" value="hash" />
+              <el-option label="zset" value="zset" />
+              <el-option label="list" value="list" />
+              <el-option label="set" value="set" />
             </el-select>
           </div>
           <el-input v-else v-model="downForm.key_template" :placeholder="downDstKeyPlaceholder" />
         </el-form-item>
+        <el-form-item v-if="downDstKeyRequired && downForm.key_type === 'zset'" label="ZSet 模式">
+          <el-select v-model="downForm.zset_mode" style="width:100%">
+            <el-option label="更新 score（存在更新，不存在添加）" value="update" />
+            <el-option label="不存在才设置（存在则忽略 / NX）" value="nx" />
+          </el-select>
+          <div style="font-size:12px;color:#909399;line-height:1.4;margin-top:4px">
+            输出列必须包含 member、score；写入前会按 Key 合并。
+          </div>
+        </el-form-item>
+        <el-form-item v-if="downDstKeyRequired && downForm.key_type === 'list'" label="List 模式">
+          <el-select v-model="downForm.list_mode" style="width:100%">
+            <el-option label="RPush（尾部追加）" value="rpush" />
+            <el-option label="LPush（头部插入）" value="lpush" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="Enable Delete">
-          <el-switch v-model="downForm.enable_delete" active-text="on" inactive-text="off" />
+          <el-switch
+            v-model="downForm.enable_delete"
+            :disabled="downRedisListNoDelete"
+            active-text="on"
+            inactive-text="off"
+          />
+          <span v-if="downRedisListNoDelete" style="font-size:12px;color:#909399;margin-left:8px">
+            Redis list 不支持删除模式
+          </span>
         </el-form-item>
         <el-alert
           type="info"
@@ -717,6 +751,8 @@ type DownstreamItem = {
   offset: string
   key: string
   key_type?: string
+  zset_mode?: string
+  list_mode?: string
   enable_delete: boolean
   topic_partitions?: number
   topic_replication?: number
@@ -822,6 +858,8 @@ type CreateDownDraft = {
   offset: string
   key_template: string
   key_type?: string
+  zset_mode?: string
+  list_mode?: string
   enable_delete: boolean
   topic_partitions?: number
   topic_replication?: number
@@ -838,6 +876,8 @@ const downForm = reactive({
   offset: 'earliest',
   key_template: '',
   key_type: 'string',
+  zset_mode: 'update',
+  list_mode: 'rpush',
   enable_delete: false,
   topic_partitions: 1,
   topic_replication: 1,
@@ -876,6 +916,8 @@ const downDstKeyAllowed = computed(() =>
 const downDstKeyRequired = computed(() =>
   downDstType.value === 'redis' || downDstType.value === 'redis_cluster',
 )
+// Redis list 不支持删除模式（Enable Delete 禁用）
+const downRedisListNoDelete = computed(() => downDstKeyRequired.value && downForm.key_type === 'list')
 const downDstKeyPlaceholder = computed(() => {
   switch (downDstType.value) {
     case 'redis':
@@ -1072,10 +1114,16 @@ function onSrcEngineChange() {
   if (form.src_engine) void loadTopics(form.src_engine)
 }
 
+function onDownKeyTypeChange() {
+  if (downForm.key_type === 'list') downForm.enable_delete = false
+}
+
 function onDownDstEngineChange() {
   downForm.dst_table = ''
   downForm.key_template = ''
   downForm.key_type = 'string'
+  downForm.zset_mode = 'update'
+  downForm.list_mode = 'rpush'
   downDstObjects.value = []
   if (downForm.dst_engine && downDstNeedsTable.value && downDstType.value !== 'kafka') void loadDownDstObjects()
 }
@@ -1107,6 +1155,8 @@ function resetDownForm() {
     offset: 'earliest',
     key_template: '',
     key_type: 'string',
+    zset_mode: 'update',
+    list_mode: 'rpush',
     enable_delete: false,
     topic_partitions: 1,
     topic_replication: 1,
@@ -1169,10 +1219,15 @@ function buildDownstreamFromForm(existingNames: string[]): CreateDownDraft | nul
     dst_table: downDstNeedsTable.value ? downForm.dst_table.trim() : '',
     offset,
     key_template: downForm.key_template.trim(),
-    enable_delete: downForm.enable_delete,
+    enable_delete: downRedisListNoDelete.value ? false : downForm.enable_delete,
   }
   if (downDstKeyRequired.value) {
     payload.key_type = downForm.key_type || 'string'
+    if (payload.key_type === 'zset') {
+      payload.zset_mode = downForm.zset_mode || 'update'
+    } else if (payload.key_type === 'list') {
+      payload.list_mode = downForm.list_mode || 'rpush'
+    }
   }
   if (downDstType.value === 'kafka') {
     payload.topic_partitions = downForm.topic_partitions

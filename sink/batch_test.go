@@ -89,7 +89,7 @@ func TestRedisKeyTypeAndValues(t *testing.T) {
 	if kt, err := normalizeRedisKeyType("redis_cluster", "hash"); err != nil || kt != "hash" {
 		t.Fatalf("hash key_type = %q, %v", kt, err)
 	}
-	if _, err := normalizeRedisKeyType("redis", "list"); err == nil {
+	if _, err := normalizeRedisKeyType("redis", "stream"); err == nil {
 		t.Fatal("want error for invalid redis key_type")
 	}
 	if kt, err := normalizeRedisKeyType("kafka", "hash"); err != nil || kt != "" {
@@ -110,5 +110,134 @@ func TestRedisKeyTypeAndValues(t *testing.T) {
 	h2, err := redisHashFields(r, []string{"id", "name"})
 	if err != nil || len(h2) != 2 || h2["id"] != "7" || h2["name"] != "kent" {
 		t.Fatalf("redisHashFields multi = %#v, %v", h2, err)
+	}
+}
+
+func TestRedisZSet(t *testing.T) {
+	if kt, err := normalizeRedisKeyType("redis", "zset"); err != nil || kt != "zset" {
+		t.Fatalf("zset key_type = %q, %v", kt, err)
+	}
+	if m, err := normalizeRedisZSetMode("redis", "zset", ""); err != nil || m != "update" {
+		t.Fatalf("default zset_mode = %q, %v", m, err)
+	}
+	if m, err := normalizeRedisZSetMode("redis_cluster", "zset", "nx"); err != nil || m != "nx" {
+		t.Fatalf("nx zset_mode = %q, %v", m, err)
+	}
+	if _, err := normalizeRedisZSetMode("redis", "zset", "xx"); err == nil {
+		t.Fatal("want error for invalid zset_mode")
+	}
+	if m, err := normalizeRedisZSetMode("redis", "hash", "nx"); err != nil || m != "" {
+		t.Fatalf("non-zset zset_mode = %q, %v", m, err)
+	}
+
+	if err := validateRedisZSetCols([]string{"id", "member", "score"}); err != nil {
+		t.Fatalf("validateRedisZSetCols valid: %v", err)
+	}
+	if err := validateRedisZSetCols([]string{"id", "member"}); err == nil {
+		t.Fatal("want error when score missing")
+	}
+	if err := validateRedisZSetCols([]string{"id", "score"}); err == nil {
+		t.Fatal("want error when member missing")
+	}
+
+	rows := []row{
+		{"k": "a", "member": "u1", "score": json.Number("10")},
+		{"k": "a", "member": "u2", "score": "20.5"},
+		{"k": "a", "member": "u1", "score": 30},
+		{"k": "b", "member": "u3", "score": 1},
+	}
+
+	// 无 nx（update 模式）：u1 取最后一条 30
+	upd, err := mergeRedisZSetWrites("rank:{.k}", rows, false)
+	if err != nil {
+		t.Fatalf("mergeRedisZSetWrites update: %v", err)
+	}
+	if len(upd) != 2 || upd[0].key != "rank:a" || len(upd[0].members) != 2 {
+		t.Fatalf("unexpected entries: %#v", upd)
+	}
+	if upd[0].members[0].Member != "u1" || upd[0].members[0].Score != 30 {
+		t.Fatalf("update mode want u1=30, got %#v", upd[0].members[0])
+	}
+	if upd[0].members[1].Member != "u2" || upd[0].members[1].Score != 20.5 {
+		t.Fatalf("update mode want u2=20.5, got %#v", upd[0].members[1])
+	}
+
+	// 有 nx 模式：u1 取第一条 10
+	nx, err := mergeRedisZSetWrites("rank:{.k}", rows, true)
+	if err != nil {
+		t.Fatalf("mergeRedisZSetWrites nx: %v", err)
+	}
+	if nx[0].members[0].Member != "u1" || nx[0].members[0].Score != 10 {
+		t.Fatalf("nx mode want u1=10, got %#v", nx[0].members[0])
+	}
+
+	// deletes 合并去重
+	dels, err := mergeRedisZSetDeletes("rank:{.k}", rows)
+	if err != nil {
+		t.Fatalf("mergeRedisZSetDeletes: %v", err)
+	}
+	if len(dels) != 2 || dels[0].key != "rank:a" || len(dels[0].members) != 2 {
+		t.Fatalf("unexpected delete entries: %#v", dels)
+	}
+
+	if _, err := redisZSetScore("not-a-number"); err == nil {
+		t.Fatal("want error for non-numeric score")
+	}
+	if _, err := redisZSetScore(nil); err == nil {
+		t.Fatal("want error for nil score")
+	}
+}
+
+func TestRedisList(t *testing.T) {
+	if kt, err := normalizeRedisKeyType("redis", "list"); err != nil || kt != "list" {
+		t.Fatalf("list key_type = %q, %v", kt, err)
+	}
+	if m, err := normalizeRedisListMode("redis", "list", ""); err != nil || m != "rpush" {
+		t.Fatalf("default list_mode = %q, %v", m, err)
+	}
+	if m, err := normalizeRedisListMode("redis_cluster", "list", "LPush"); err != nil || m != "lpush" {
+		t.Fatalf("lpush list_mode = %q, %v", m, err)
+	}
+	if _, err := normalizeRedisListMode("redis", "list", "push"); err == nil {
+		t.Fatal("want error for invalid list_mode")
+	}
+	if m, err := normalizeRedisListMode("redis", "string", "lpush"); err != nil || m != "" {
+		t.Fatalf("non-list list_mode = %q, %v", m, err)
+	}
+
+	rows := []row{
+		{"k": "a", "v": "1"},
+		{"k": "b", "v": "x"},
+		{"k": "a", "v": "2"},
+	}
+	entries, err := mergeRedisListWrites("q:{.k}", []string{"v"}, rows)
+	if err != nil {
+		t.Fatalf("mergeRedisListWrites: %v", err)
+	}
+	if len(entries) != 2 || entries[0].key != "q:a" || len(entries[0].values) != 2 || entries[0].values[0] != "1" || entries[0].values[1] != "2" {
+		t.Fatalf("unexpected list entries: %#v", entries)
+	}
+}
+
+func TestRedisSet(t *testing.T) {
+	if kt, err := normalizeRedisKeyType("redis", "set"); err != nil || kt != "set" {
+		t.Fatalf("set key_type = %q, %v", kt, err)
+	}
+
+	rows := []row{
+		{"k": "g1", "a": "u1", "b": json.Number("1")},
+		{"k": "g1", "a": "u1", "b": json.Number("1")},
+		{"k": "g1", "a": "u2", "b": json.Number("2")},
+		{"k": "g2", "a": "u3", "b": json.Number("3")},
+	}
+	entries, err := mergeRedisSetMembers("s:{.k}", []string{"a", "b"}, rows)
+	if err != nil {
+		t.Fatalf("mergeRedisSetMembers: %v", err)
+	}
+	if len(entries) != 2 || entries[0].key != "s:g1" || len(entries[0].members) != 2 {
+		t.Fatalf("unexpected set entries: %#v", entries)
+	}
+	if entries[0].members[0] != `{"a":"u1","b":1}` || entries[0].members[1] != `{"a":"u2","b":2}` {
+		t.Fatalf("unexpected set members: %#v", entries[0].members)
 	}
 }

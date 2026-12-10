@@ -31,6 +31,8 @@ type DownstreamItem struct {
 	Offset           string `json:"offset"`
 	Key              string `json:"key"`
 	KeyType          string `json:"key_type,omitempty"`
+	ZSetMode         string `json:"zset_mode,omitempty"`
+	ListMode         string `json:"list_mode,omitempty"`
 	EnableDelete     bool   `json:"enable_delete"`
 	TopicPartitions  int    `json:"topic_partitions"`
 	TopicReplication int    `json:"topic_replication"`
@@ -90,6 +92,8 @@ func List(ctx context.Context) ([]Item, error) {
 				Offset:           d.Offset,
 				Key:              d.KeyTemplate,
 				KeyType:          d.KeyType,
+				ZSetMode:         d.ZSetMode,
+				ListMode:         d.ListMode,
 				EnableDelete:     d.EnableDelete,
 				TopicPartitions:  dp,
 				TopicReplication: dr,
@@ -129,6 +133,8 @@ type DownstreamRequest struct {
 	Offset           string `json:"offset"`
 	KeyTemplate      string `json:"key_template"`
 	KeyType          string `json:"key_type,omitempty"`
+	ZSetMode         string `json:"zset_mode,omitempty"`
+	ListMode         string `json:"list_mode,omitempty"`
 	EnableDelete     bool   `json:"enable_delete"`
 	TopicPartitions  int    `json:"topic_partitions"`
 	TopicReplication int    `json:"topic_replication"`
@@ -407,8 +413,18 @@ func validateDownstreamRequest(ctx context.Context, r *engine.Registry, cols []s
 	if keyTmpl != "" && !keyAllowed(dstType) {
 		return fmt.Errorf("目标类型 %q 不支持填写 Key 模板", dstType)
 	}
-	if _, err := normalizeRedisKeyType(dstType, req.KeyType); err != nil {
+	keyType, err := normalizeRedisKeyType(dstType, req.KeyType)
+	if err != nil {
 		return err
+	}
+	if _, err := normalizeRedisZSetMode(dstType, keyType, req.ZSetMode); err != nil {
+		return err
+	}
+	if _, err := normalizeRedisListMode(dstType, keyType, req.ListMode); err != nil {
+		return err
+	}
+	if req.EnableDelete && strings.EqualFold(keyType, "list") {
+		return fmt.Errorf("redis list 下游不支持删除模式（Enable Delete）")
 	}
 	if t.kafka != nil && strings.HasPrefix(dstTable, "__") {
 		return fmt.Errorf("不能使用 Kafka 内置 Topic（__ 开头）")
@@ -425,7 +441,7 @@ func validateDownstreamRequest(ctx context.Context, r *engine.Registry, cols []s
 	if _, _, err := engine.ParseOffsetSpec(offsetSpec); err != nil {
 		return err
 	}
-	return validateTarget(ctx, t, dstTable, cols, keyTmpl)
+	return validateTarget(ctx, t, dstTable, cols, keyTmpl, keyType)
 }
 
 func addDownstreamLocked(ctx context.Context, r *engine.Registry, sink app.SinkConfig, req DownstreamRequest, status string) (app.SinkDownstream, error) {
@@ -450,6 +466,14 @@ func addDownstreamLocked(ctx context.Context, r *engine.Registry, sink app.SinkC
 		dstTable = ""
 	}
 	keyType, err := normalizeRedisKeyType(dstType, req.KeyType)
+	if err != nil {
+		return app.SinkDownstream{}, err
+	}
+	zsetMode, err := normalizeRedisZSetMode(dstType, keyType, req.ZSetMode)
+	if err != nil {
+		return app.SinkDownstream{}, err
+	}
+	listMode, err := normalizeRedisListMode(dstType, keyType, req.ListMode)
 	if err != nil {
 		return app.SinkDownstream{}, err
 	}
@@ -503,6 +527,8 @@ func addDownstreamLocked(ctx context.Context, r *engine.Registry, sink app.SinkC
 		Offset:           offsetSpec,
 		KeyTemplate:      keyTmpl,
 		KeyType:          keyType,
+		ZSetMode:         zsetMode,
+		ListMode:         listMode,
 		EnableDelete:     req.EnableDelete,
 		BatchSize:        sink.BatchSize, // 与投射共用 sink 级批次参数
 		BatchMS:          sink.BatchMS,
@@ -753,7 +779,7 @@ func UpdateSQL(ctx context.Context, req UpdateSQLRequest) error {
 		if err != nil {
 			return err
 		}
-		if err := validateTarget(ctx, t, ds.DstTable, cols, ds.KeyTemplate); err != nil {
+		if err := validateTarget(ctx, t, ds.DstTable, cols, ds.KeyTemplate, ds.KeyType); err != nil {
 			return fmt.Errorf("下游 %q 校验失败：%w", ds.Name, err)
 		}
 	}
@@ -1089,6 +1115,8 @@ func Export(ctx context.Context) (ExportBundle, error) {
 				Offset:           d.Offset,
 				KeyTemplate:      d.KeyTemplate,
 				KeyType:          d.KeyType,
+				ZSetMode:         d.ZSetMode,
+				ListMode:         d.ListMode,
 				EnableDelete:     d.EnableDelete,
 				TopicPartitions:  dp,
 				TopicReplication: dr,

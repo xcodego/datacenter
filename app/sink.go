@@ -48,7 +48,9 @@ type SinkDownstream struct {
 	DstTable         string `json:"dst_table"` // 表/集合/索引/topic/exchange；redis 可为空
 	Offset           string `json:"offset"`    // 消费投射 topic 的初始位点
 	KeyTemplate      string `json:"key_template"`
-	KeyType          string `json:"key_type"` // 仅 redis/redis_cluster：string | hash
+	KeyType          string `json:"key_type"`  // 仅 redis/redis_cluster：string | hash | zset | list
+	ZSetMode         string `json:"zset_mode"` // 仅 redis zset：update | nx
+	ListMode         string `json:"list_mode"` // 仅 redis list：rpush | lpush
 	EnableDelete     bool   `json:"enable_delete"`
 	BatchSize        int64  `json:"batch_size"`
 	BatchMS          int64  `json:"batch_ms"`
@@ -112,6 +114,8 @@ func initSinkTable() error {
 		offset_spec TEXT NOT NULL DEFAULT 'earliest',
 		key_template TEXT NOT NULL DEFAULT '',
 		key_type TEXT NOT NULL DEFAULT '',
+		zset_mode TEXT NOT NULL DEFAULT '',
+		list_mode TEXT NOT NULL DEFAULT '',
 		enable_delete INTEGER NOT NULL DEFAULT 0,
 		batch_size INTEGER NOT NULL DEFAULT 5000,
 		batch_ms INTEGER NOT NULL DEFAULT 1000,
@@ -127,6 +131,8 @@ func initSinkTable() error {
 		return err
 	}
 	_, _ = Meta.Exec(`ALTER TABLE sink_downstreams ADD COLUMN key_type TEXT NOT NULL DEFAULT ''`)
+	_, _ = Meta.Exec(`ALTER TABLE sink_downstreams ADD COLUMN zset_mode TEXT NOT NULL DEFAULT ''`)
+	_, _ = Meta.Exec(`ALTER TABLE sink_downstreams ADD COLUMN list_mode TEXT NOT NULL DEFAULT ''`)
 	return migrateLegacySinkDownstreams()
 }
 
@@ -366,10 +372,10 @@ func AddSinkDownstream(ctx context.Context, d SinkDownstream) error {
 	ctx, cancel := context.WithTimeout(ctx, sinkDBTimeout)
 	defer cancel()
 	res, err := Meta.ExecContext(ctx, `INSERT OR IGNORE INTO sink_downstreams (
-		sink_name, name, dst_db, dst_table, offset_spec, key_template, key_type, enable_delete,
+		sink_name, name, dst_db, dst_table, offset_spec, key_template, key_type, zset_mode, list_mode, enable_delete,
 		batch_size, batch_ms, topic_partitions, topic_replication, retention_ms, retention_bytes, status
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		d.SinkName, d.Name, d.DstDB, d.DstTable, d.Offset, d.KeyTemplate, d.KeyType, del,
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.SinkName, d.Name, d.DstDB, d.DstTable, d.Offset, d.KeyTemplate, d.KeyType, d.ZSetMode, d.ListMode, del,
 		d.BatchSize, d.BatchMS, d.TopicPartitions, d.TopicReplication, d.RetentionMS, d.RetentionBytes, d.Status)
 	if err != nil {
 		return fmt.Errorf("save sink downstream %s/%s: %w", d.SinkName, d.Name, err)
@@ -389,7 +395,7 @@ func scanDownstream(row interface {
 }) (SinkDownstream, error) {
 	var d SinkDownstream
 	var del int
-	err := row.Scan(&d.SinkName, &d.Name, &d.DstDB, &d.DstTable, &d.Offset, &d.KeyTemplate, &d.KeyType, &del,
+	err := row.Scan(&d.SinkName, &d.Name, &d.DstDB, &d.DstTable, &d.Offset, &d.KeyTemplate, &d.KeyType, &d.ZSetMode, &d.ListMode, &del,
 		&d.BatchSize, &d.BatchMS, &d.TopicPartitions, &d.TopicReplication, &d.RetentionMS, &d.RetentionBytes, &d.Status)
 	if err != nil {
 		return SinkDownstream{}, err
@@ -398,7 +404,7 @@ func scanDownstream(row interface {
 	return d, nil
 }
 
-const sinkDownstreamSelectCols = `sink_name, name, dst_db, dst_table, offset_spec, key_template, key_type, enable_delete,
+const sinkDownstreamSelectCols = `sink_name, name, dst_db, dst_table, offset_spec, key_template, key_type, zset_mode, list_mode, enable_delete,
 	batch_size, batch_ms, topic_partitions, topic_replication, retention_ms, retention_bytes, status`
 
 // GetSinkDownstream 读取一个下游。
