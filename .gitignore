@@ -1,4 +1,5 @@
 meta.db
+meta.db.lock
 datacenter
 datacenter.pid
 view/node_modules/

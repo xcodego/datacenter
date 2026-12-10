@@ -77,13 +77,19 @@ func Init(ctx context.Context) error {
 				return fmt.Errorf("create meta dir %q: %w", dir, err)
 			}
 		}
+		if err := acquireMetaLock(Cfg.Meta); err != nil {
+			return err
+		}
 		db, err := sql.Open("sqlite", Cfg.Meta)
 		if err != nil {
+			releaseMetaLock()
 			return err
 		}
 		db.SetMaxOpenConns(1)
 		db.SetMaxIdleConns(1)
 		if err := db.Ping(); err != nil {
+			_ = db.Close()
+			releaseMetaLock()
 			return err
 		}
 		Meta = db
@@ -173,6 +179,7 @@ func Stop() {
 	if Meta != nil {
 		_ = Meta.Close()
 	}
+	releaseMetaLock()
 	if Logger != nil {
 		_ = Logger.Sync()
 	}
