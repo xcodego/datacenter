@@ -210,6 +210,38 @@ func TestStreamLuaArgOrder(t *testing.T) {
 	}
 }
 
+func TestStreamCancelMidBatch(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mustExec(t, db, `CREATE TABLE items (id INTEGER PRIMARY KEY)`)
+	for i := 1; i <= 100; i++ {
+		mustExec(t, db, fmt.Sprintf(`INSERT INTO items (id) VALUES (%d)`, i))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	opt := cursorStreamOpts{
+		Quote:       func(s string) string { return `"` + s + `"` },
+		Placeholder: func(int) string { return "?" },
+		Cursor:      []string{"id"},
+		Batch:       100,
+	}
+	count, err := streamByCursor(ctx, db, "SELECT id FROM items", opt,
+		func(cols []string, vals []any, idx int64) (bool, error) {
+			if idx == 3 {
+				cancel()
+			}
+			return true, nil
+		})
+	if err != context.Canceled {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if count != 3 {
+		t.Fatalf("expected stop immediately after row 3, got count=%d", count)
+	}
+}
+
 func mustExec(t *testing.T, db *sql.DB, q string) {
 	t.Helper()
 	if _, err := db.Exec(q); err != nil {

@@ -134,7 +134,9 @@
               <div class="output-header">
                 <span class="output-title">
                   print 输出
-                  <span class="output-sub">({{ printLines.length }} 行)</span>
+                  <span class="output-sub">
+                    ({{ printLines.length }} 行{{ printTruncated ? `，仅保留最新 ${MAX_PRINT_LINES} 行` : '' }})
+                  </span>
                 </span>
                 <el-button link size="small" @click="clearPrint">清空</el-button>
               </div>
@@ -253,8 +255,12 @@ const statusText = ref('')
 const statusTagType = ref<'info' | 'success' | 'warning' | 'danger'>('info')
 const execError = ref('')
 
+const MAX_PRINT_LINES = 5000
 const printLines = ref<string[]>([])
+const printTruncated = ref(false)
 const printScrollRef = ref<HTMLElement | null>(null)
+let pendingPrintLines: string[] = []
+let printFlushRaf: number | null = null
 
 const hasReport = ref(false)
 const reportValue = ref<any>(null)
@@ -380,7 +386,13 @@ function formatScalar(v: any): string {
 }
 
 function clearPrint() {
+  pendingPrintLines = []
+  if (printFlushRaf !== null) {
+    cancelAnimationFrame(printFlushRaf)
+    printFlushRaf = null
+  }
   printLines.value = []
+  printTruncated.value = false
   execError.value = ''
 }
 
@@ -559,20 +571,49 @@ async function runScript() {
 }
 
 function cancelScript() {
+  activeExec = false
+  pendingPrintLines = []
+  if (printFlushRaf !== null) {
+    cancelAnimationFrame(printFlushRaf)
+    printFlushRaf = null
+  }
+  statusText.value = '正在取消…'
+  statusTagType.value = 'warning'
   if (abortCtrl) {
     abortCtrl.abort()
   }
 }
 
+function flushPendingPrints() {
+  printFlushRaf = null
+  if (!pendingPrintLines.length) return
+  const merged = printLines.value.concat(pendingPrintLines)
+  pendingPrintLines = []
+  if (merged.length > MAX_PRINT_LINES) {
+    printLines.value = merged.slice(merged.length - MAX_PRINT_LINES)
+    printTruncated.value = true
+  } else {
+    printLines.value = merged
+  }
+  nextTick(() => {
+    const el = printScrollRef.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
+
 function handleWSEvent(ev: WSEvent) {
   if (!activeExec) return
   if (ev.event === 'lua_print') {
-    const text = ev.data?.text ?? ''
-    printLines.value.push(String(text))
-    nextTick(() => {
-      const el = printScrollRef.value
-      if (el) el.scrollTop = el.scrollHeight
-    })
+    const text = String(ev.data?.text ?? '')
+    const lines = text.split('\n')
+    pendingPrintLines.push(...lines)
+    if (pendingPrintLines.length > MAX_PRINT_LINES) {
+      pendingPrintLines = pendingPrintLines.slice(pendingPrintLines.length - MAX_PRINT_LINES)
+      printTruncated.value = true
+    }
+    if (printFlushRaf === null) {
+      printFlushRaf = requestAnimationFrame(flushPendingPrints)
+    }
   } else if (ev.event === 'lua_report') {
     hasReport.value = true
     reportValue.value = ev.data?.value ?? null
@@ -585,6 +626,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (printFlushRaf !== null) {
+    cancelAnimationFrame(printFlushRaf)
+    printFlushRaf = null
+  }
   if (abortCtrl) abortCtrl.abort()
   if (offEvent) offEvent()
 })

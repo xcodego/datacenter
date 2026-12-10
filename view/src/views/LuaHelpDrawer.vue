@@ -40,11 +40,11 @@
           </table>
 
           <h4>print(...)</h4>
-          <p>标准输出。将所有参数通过 <code>tostring</code> 转换后用制表符 <code>\t</code> 拼接为一行，<strong>实时流式追加</strong>到下方<strong>左侧</strong>日志面板。</p>
+          <p>标准输出。将所有参数用制表符 <code>\t</code> 拼接为一行，<strong>实时流式追加</strong>到下方<strong>左侧</strong>日志面板。其中 <strong>table 会自动转为单行 JSON</strong>（不输出内存地址），循环引用与函数分别显示为 <code>"&lt;循环引用&gt;"</code>、<code>"&lt;function&gt;"</code>。</p>
           <pre class="help-code">print("任务开始", os.date("%Y-%m-%d %H:%M:%S"))
 print("count =", 42, "ok =", true, "empty =", nil)
--- 调试 table 可结合 json.encode
-print("payload:", json.encode({ a = 1, b = { 2, 3 } }))</pre>
+-- table 直接打印即为 JSON
+print("row:", { a = 1, b = { 2, 3 } })   -- row:	{"a":1,"b":[2,3]}</pre>
 
           <h4>report(val)</h4>
           <p>结构化结果输出。实时推送到下方<strong>右侧</strong>面板，<strong>多次调用会覆盖</strong>上一次内容。</p>
@@ -143,11 +143,62 @@ report(data.items)</pre>
             </tbody>
           </table>
 
-          <h4>常用请求字段速查</h4>
+          <h4>QueryRequest 字段速查（engine.query）</h4>
+          <p>支持简写 <code>engine.query(name, sqlStr)</code>，等价于 <code>{ sql = sqlStr }</code>；各引擎只读取自己关心的字段，其余忽略。</p>
+          <table class="help-table">
+            <thead>
+              <tr><th>字段</th><th>适用引擎</th><th>含义</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>limit</code></td><td>通用</td><td>最多返回行数/文档数，默认 100，最大 1000</td></tr>
+              <tr><td><code>offset</code></td><td>通用</td><td>跳过行数/文档数或起始 offset（SQL 只截取结果集，不改写 SQL）</td></tr>
+              <tr><td><code>sql</code></td><td>SQL 类</td><td>SQL 查询语句（MySQL / TiDB / Doris / ClickHouse / RisingWave）</td></tr>
+              <tr><td><code>command</code></td><td>Redis / Mongo / RabbitMQ</td><td>Redis 完整命令字符串（如 <code>"HGETALL k"</code>）；Mongo 支持 <code>count</code> / <code>distinct</code> / <code>aggregate</code>；RabbitMQ 留空为预览，<code>ack</code>/<code>consume</code> 为消费</td></tr>
+              <tr><td><code>key</code></td><td>Redis / S3</td><td>Redis 未传 <code>command</code> 时默认执行 <code>GET key</code>；S3 对象 key</td></tr>
+              <tr><td><code>bucket</code></td><td>S3</td><td>S3 桶名</td></tr>
+              <tr><td><code>database</code></td><td>Mongo / RabbitMQ</td><td>Mongo 库名；RabbitMQ vhost（默认 <code>/</code>）</td></tr>
+              <tr><td><code>collection</code></td><td>Mongo</td><td>集合名（必填）</td></tr>
+              <tr><td><code>filter</code> / <code>projection</code> / <code>sort</code></td><td>Mongo</td><td>find 条件、投影与排序（直接传 Lua table）</td></tr>
+              <tr><td><code>pipeline</code> / <code>field</code></td><td>Mongo</td><td>聚合管道数组 / <code>distinct</code> 字段名</td></tr>
+              <tr><td><code>index</code> / <code>dsl</code></td><td>Elasticsearch</td><td>索引名（必填）与 Search DSL（不传时默认 <code>match_all</code>）</td></tr>
+              <tr><td><code>queue</code></td><td>RabbitMQ</td><td>队列名（必填）</td></tr>
+              <tr><td><code>topic</code> / <code>partition</code> / <code>group_id</code></td><td>Kafka</td><td>Topic（必填）、分区号（默认 0）、消费组（传入后会提交位点）</td></tr>
+            </tbody>
+          </table>
+
+          <h4>MutateRequest 字段速查（engine.mutate）</h4>
+          <p>支持简写 <code>engine.mutate(name, sqlStr)</code>，等价于 <code>{ op = "sql", sql = sqlStr }</code>；返回 <code>{ affected, message, raw }</code>。</p>
+          <table class="help-table">
+            <thead>
+              <tr><th>字段</th><th>适用引擎</th><th>含义</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>op</code></td><td>非 SQL 引擎</td><td>操作类型：Redis(<code>set</code>/<code>del</code>)、Mongo(<code>insertOne</code>/<code>insertMany</code>/<code>updateOne</code>/<code>updateMany</code>/<code>replaceOne</code>/<code>deleteOne</code>/<code>deleteMany</code>/<code>createIndex</code>/<code>dropIndex</code>)、ES(<code>create_index</code>/<code>put_mapping</code>/<code>delete_index</code>/<code>index</code>/<code>update</code>/<code>delete</code>)、Kafka(<code>produce</code>/<code>create_topic</code>/<code>delete_topic</code>/<code>set_offsets</code> 等)、RabbitMQ(<code>publish</code>/<code>create_queue</code>/<code>purge_queue</code>/<code>bind</code> 等)、S3(<code>put</code>/<code>delete</code>)</td></tr>
+              <tr><td><code>sql</code></td><td>SQL 类</td><td>写入 / DDL SQL 语句</td></tr>
+              <tr><td><code>key</code> / <code>value</code></td><td>Redis / Kafka / RabbitMQ / S3</td><td>Redis 键与值；Kafka 消息 key；RabbitMQ routing_key；S3 对象 key</td></tr>
+              <tr><td><code>database</code> / <code>collection</code></td><td>Mongo / RabbitMQ</td><td>Mongo 库名与集合名；RabbitMQ vhost（<code>database</code>）</td></tr>
+              <tr><td><code>index</code> / <code>doc_id</code></td><td>Elasticsearch / Mongo</td><td>ES 索引名与文档 ID；Mongo <code>dropIndex</code> 的索引名（<code>index</code>）</td></tr>
+              <tr><td><code>document</code> / <code>filter</code></td><td>Mongo / ES / Kafka / RabbitMQ</td><td>写入文档/配置体与更新删除过滤条件（直接传 Lua table）</td></tr>
+              <tr><td><code>topic</code> / <code>partition</code> / <code>group_id</code></td><td>Kafka</td><td>Topic、分区号、消费组（管理消费组/位点）</td></tr>
+              <tr><td><code>queue</code> / <code>exchange</code></td><td>RabbitMQ</td><td>队列名与交换机名</td></tr>
+              <tr><td><code>bucket</code> / <code>body</code> / <code>content_type</code></td><td>S3 / Kafka / RabbitMQ</td><td>S3 桶名、消息体或文件内容、内容类型</td></tr>
+            </tbody>
+          </table>
+
+          <h4>engine.stream opts 字段速查</h4>
+          <table class="help-table">
+            <thead>
+              <tr><th>字段</th><th>必填</th><th>默认值</th><th>含义</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>cursor</code></td><td>是</td><td>无</td><td>游标列规格：<code>"id"</code>、<code>"id desc"</code>、<code>"a,b"</code>、<code>"a,b desc"</code>；列必须在查询结果中且不能为 <code>NULL</code></td></tr>
+              <tr><td><code>batch</code></td><td>否</td><td><code>2000</code></td><td>每批拉取行数，最大 <code>20000</code></td></tr>
+            </tbody>
+          </table>
+
+          <h4>BrowsePath 字段速查</h4>
           <ul>
             <li><code>BrowsePath</code>：<code>database</code>、<code>schema</code>、<code>table</code>、<code>collection</code>、<code>index</code>、<code>prefix</code>、<code>bucket</code>、<code>topic</code>、<code>queue</code>、<code>exchange</code>、<code>vhost</code>、<code>key</code>、<code>group_id</code>、<code>kind</code></li>
-            <li><code>QueryRequest</code>：<code>sql</code>、<code>command</code>、<code>args</code>、<code>filter</code>、<code>pipeline</code>、<code>projection</code>、<code>sort</code>、<code>dsl</code>、<code>limit</code>、<code>offset</code>、<code>partition</code>、<code>database</code>、<code>table</code>、<code>collection</code>、<code>index</code>、<code>topic</code>、<code>queue</code>、<code>bucket</code>、<code>key</code>、<code>group_id</code></li>
-            <li><code>MutateRequest</code>：<code>op</code>、<code>sql</code>、<code>key</code>、<code>value</code>、<code>database</code>、<code>table</code>、<code>collection</code>、<code>index</code>、<code>doc_id</code>、<code>document</code>、<code>filter</code>、<code>topic</code>、<code>queue</code>、<code>exchange</code>、<code>bucket</code>、<code>body</code>、<code>content_type</code>、<code>group_id</code>、<code>partition</code></li>
           </ul>
 
           <h4>基础示例</h4>
@@ -254,7 +305,7 @@ print("删除行数:", r.affected)</pre>
         <div v-else-if="activeId === 'redis'" class="help-section">
           <h3>Redis / Redis Cluster CRUD</h3>
           <p class="help-desc">
-            <code>engine.query</code> 支持执行任意 Redis 命令（<code>{ command = "CMD", args = {...} }</code>）；
+            <code>engine.query</code> 支持执行完整 Redis 命令字符串（<code>{ command = "GET user:1001" }</code>）或直接按 key 读取（<code>{ key = "user:1001" }</code>）；
             <code>engine.mutate</code> 提供便捷的 <code>set</code> 与 <code>del</code> 操作。
           </p>
 
@@ -267,26 +318,26 @@ report(res.nodes)</pre>
 engine.mutate("redis", { op = "set", key = "user:1001", value = "Alice" })
 
 -- String 写入并设置过期时间（query 执行 SET EX）
-engine.query("redis", { command = "SET", args = { "session:abc", "token_val", "EX", 3600 } })
+engine.query("redis", { command = "SET session:abc token_val EX 3600" })
 
 -- Hash 写入
-engine.query("redis", { command = "HSET", args = { "profile:1001", "name", "Alice", "age", "28" } })
+engine.query("redis", { command = "HSET profile:1001 name Alice age 28" })
 
 -- Sorted Set 写入
-engine.query("redis", { command = "ZADD", args = { "rank:score", 98.5, "Alice", 87.0, "Bob" } })</pre>
+engine.query("redis", { command = "ZADD rank:score 98.5 Alice 87.0 Bob" })</pre>
 
           <h4>Read（读取各类数据结构）</h4>
-          <pre class="help-code">-- String 读取
-local s = engine.query("redis", { command = "GET", args = { "user:1001" } })
-print("GET:", s.raw)
+          <pre class="help-code">-- String 读取（支持 key 简写或完整 command）
+local s = engine.query("redis", { key = "user:1001" })
+print("GET:", s.rows)
 
 -- Hash 读取（返回表格结构）
-local h = engine.query("redis", { command = "HGETALL", args = { "profile:1001" } })
+local h = engine.query("redis", { command = "HGETALL profile:1001" })
 report(h)
 
 -- ZSet 倒序 Top 10
-local top = engine.query("redis", { command = "ZREVRANGE", args = { "rank:score", 0, 9, "WITHSCORES" } })
-print("Top:", json.encode(top.rows or top.raw))</pre>
+local top = engine.query("redis", { command = "ZREVRANGE rank:score 0 9 WITHSCORES" })
+print("Top:", top.rows or top.raw)</pre>
 
           <h4>Delete（删除 Key / Field）</h4>
           <pre class="help-code">-- 删除整个 key
@@ -294,7 +345,7 @@ local r = engine.mutate("redis", { op = "del", key = "user:1001" })
 print("deleted:", r.affected)
 
 -- 删除 Hash 中单个字段
-engine.query("redis", { command = "HDEL", args = { "profile:1001", "age" } })</pre>
+engine.query("redis", { command = "HDEL profile:1001 age" })</pre>
         </div>
 
         <!-- 6. MongoDB CRUD -->

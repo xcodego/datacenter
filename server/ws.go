@@ -114,17 +114,91 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				start := time.Now()
+				// 对高频 print 做固定频率合批限流（最多每 100ms 发 1 条），
+				// 避免大量 WS 消息打满连接或阻塞前端主线程，确保「取消执行」随时秒级响应。
+				var printMu sync.Mutex
+				var printBuf []string
+				var droppedLines int64
+				const maxPrintBufLines = 1000
+				flushPrint := func(force bool) {
+					printMu.Lock()
+					if (!force && ctx.Err() != nil) || (len(printBuf) == 0 && droppedLines == 0) {
+						if !force && ctx.Err() != nil {
+							printBuf = printBuf[:0]
+							droppedLines = 0
+						}
+						printMu.Unlock()
+						return
+					}
+					var text string
+					if droppedLines > 0 {
+						prefix := fmt.Sprintf("... (已省略 %d 行高频输出)", droppedLines)
+						if len(printBuf) > 0 {
+							text = prefix + "\n" + strings.Join(printBuf, "\n")
+						} else {
+							text = prefix
+						}
+					} else {
+						text = strings.Join(printBuf, "\n")
+					}
+					printBuf = printBuf[:0]
+					droppedLines = 0
+					printMu.Unlock()
+					if !force && ctx.Err() != nil {
+						return
+					}
+					send(wsResponse{ID: reqCopy.ID, Event: "lua_print", OK: true, Data: map[string]any{"text": text}})
+				}
+				flushStop := make(chan struct{})
+				flushDone := make(chan struct{})
+				go func() {
+					defer close(flushDone)
+					ticker := time.NewTicker(100 * time.Millisecond)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-ticker.C:
+							if ctx.Err() == nil {
+								flushPrint(false)
+							}
+						case <-ctx.Done():
+							return
+						case <-flushStop:
+							return
+						}
+					}
+				}()
+
 				err := runLuaScript(
 					ctx,
 					s.reg,
 					p.Code,
 					func(line string) {
-						send(wsResponse{ID: reqCopy.ID, Event: "lua_print", OK: true, Data: map[string]any{"text": line}})
+						if ctx.Err() != nil {
+							return
+						}
+						printMu.Lock()
+						if len(printBuf) >= maxPrintBufLines {
+							// 滑动窗口：保留最新行，避免高频 print 撑爆内存
+							drop := len(printBuf) - maxPrintBufLines + 1
+							printBuf = printBuf[drop:]
+							droppedLines += int64(drop)
+						}
+						printBuf = append(printBuf, line)
+						printMu.Unlock()
 					},
 					func(val any) {
+						if ctx.Err() != nil {
+							return
+						}
 						send(wsResponse{ID: reqCopy.ID, Event: "lua_report", OK: true, Data: map[string]any{"value": val}})
 					},
 				)
+				close(flushStop)
+				<-flushDone
+				if ctx.Err() == nil {
+					flushPrint(true)
+				}
 				elapsed := time.Since(start).Milliseconds()
 				if err != nil {
 					errMsg := err.Error()

@@ -34,6 +34,39 @@ func TestRunLuaScript(t *testing.T) {
 	}
 }
 
+func TestRunLuaScriptPrintTableAsJSON(t *testing.T) {
+	var prints []string
+	code := `
+		print({ a = 1, b = { 2, 3 }, c = "x" })
+		print("row:", { id = 7, tags = { "a", "b" }, empty = {} })
+		local self = {}
+		self.me = self
+		print(self)
+		print({ fn = print })
+		print(nil, true, 1.5)
+	`
+	err := runLuaScript(context.Background(), nil, code,
+		func(line string) { prints = append(prints, line) }, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{
+		`{"a":1,"b":[2,3],"c":"x"}`,
+		`row:` + "\t" + `{"empty":{},"id":7,"tags":["a","b"]}`,
+		`{"me":"<循环引用>"}`,
+		`{"fn":"<function>"}`,
+		"nil\ttrue\t1.5",
+	}
+	if len(prints) != len(want) {
+		t.Fatalf("unexpected prints: %#v", prints)
+	}
+	for i := range want {
+		if prints[i] != want[i] {
+			t.Fatalf("print[%d] = %q, want %q", i, prints[i], want[i])
+		}
+	}
+}
+
 func TestRunLuaScriptCancel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()

@@ -92,8 +92,11 @@ class WSClient {
       }
       sock.onmessage = (ev) => {
         try {
-          // 保留超出 Number.MAX_SAFE_INTEGER 的整数（如 TiDB AUTO_RANDOM id），避免查询结果丢精度
-          const msg = parseJSONLossless(ev.data)
+          const raw = String(ev.data)
+          // lua_print 仅包含纯文本日志，直接用原生 JSON.parse，避免高频输出时触发全文本正则扫描
+          const msg = raw.includes('"event":"lua_print"')
+            ? JSON.parse(raw)
+            : parseJSONLossless(raw)
           if (msg.event) {
             this.eventListeners.forEach((fn) => fn({ id: String(msg.id || ''), event: String(msg.event), data: msg.data }))
             return

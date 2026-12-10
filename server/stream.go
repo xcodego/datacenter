@@ -137,6 +137,9 @@ func readStreamBatch(ctx context.Context, db *sql.DB, q string, args []any) ([]s
 	}
 	var out [][]any
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		vals := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
 		for i := range vals {
@@ -198,6 +201,9 @@ func streamByCursor(
 			}
 		}
 		for _, row := range batch {
+			if err := ctx.Err(); err != nil {
+				return count, err
+			}
 			count++
 			cont, err := onRow(cols, row, count)
 			if err != nil {
@@ -205,6 +211,9 @@ func streamByCursor(
 			}
 			if !cont {
 				return count, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return count, err
 			}
 		}
 		if len(batch) < opt.Batch {

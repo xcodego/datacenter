@@ -51,10 +51,14 @@ func runLuaScript(
 
 	// 重写 print(...) -> 实时流式输出到左侧
 	L.SetGlobal("print", L.NewFunction(func(L *lua.LState) int {
+		if ctx.Err() != nil {
+			L.RaiseError("已取消")
+			return 0
+		}
 		top := L.GetTop()
 		parts := make([]string, top)
 		for i := 1; i <= top; i++ {
-			parts[i-1] = L.ToStringMeta(L.Get(i)).String()
+			parts[i-1] = luaPrintString(L, L.Get(i))
 		}
 		if onPrint != nil {
 			onPrint(strings.Join(parts, "\t"))
@@ -350,7 +354,24 @@ func structToLua(L *lua.LState, v any) lua.LValue {
 	return goToLua(L, out)
 }
 
+// luaPrintString 把 print 的单个参数转成输出文本：table 转为单行 JSON，
+// 避免输出 "table: 0x..." 这类内存地址；其它类型保持 tostring 语义。
+func luaPrintString(L *lua.LState, lv lua.LValue) string {
+	if tbl, ok := lv.(*lua.LTable); ok {
+		// 关闭 HTML 转义，避免 "<循环引用>" 被输出成 \u003c
+		if b, err := gojson.MarshalWithOption(luaToGo(tbl), gojson.DisableHTMLEscape()); err == nil {
+			return string(b)
+		}
+	}
+	return L.ToStringMeta(lv).String()
+}
+
 func luaToGo(lv lua.LValue) any {
+	return luaToGoSeen(lv, map[*lua.LTable]bool{})
+}
+
+// luaToGoSeen 递归转换；seen 记录当前递归路径上的 table，遇到循环引用时输出占位符，避免无限递归。
+func luaToGoSeen(lv lua.LValue, seen map[*lua.LTable]bool) any {
 	switch v := lv.(type) {
 	case *lua.LNilType:
 		return nil
@@ -365,12 +386,18 @@ func luaToGo(lv lua.LValue) any {
 		}
 		return f
 	case *lua.LTable:
+		if seen[v] {
+			return "<循环引用>"
+		}
+		seen[v] = true
+		defer delete(seen, v)
+
 		maxn := v.MaxN()
 		if maxn == 0 {
 			// 空表或纯 map
 			m := make(map[string]any)
 			v.ForEach(func(k, val lua.LValue) {
-				m[k.String()] = luaToGo(val)
+				m[luaKeyString(k)] = luaToGoSeen(val, seen)
 			})
 			return m
 		}
@@ -386,17 +413,30 @@ func luaToGo(lv lua.LValue) any {
 		if isArray && count == maxn {
 			arr := make([]any, maxn)
 			for i := 1; i <= maxn; i++ {
-				arr[i-1] = luaToGo(v.RawGetInt(i))
+				arr[i-1] = luaToGoSeen(v.RawGetInt(i), seen)
 			}
 			return arr
 		}
 		m := make(map[string]any, count)
 		v.ForEach(func(k, val lua.LValue) {
-			m[k.String()] = luaToGo(val)
+			m[luaKeyString(k)] = luaToGoSeen(val, seen)
 		})
 		return m
 	default:
-		return v.String()
+		// 函数、userdata、协程等无法序列化的值：输出类型名而不是内存地址
+		return "<" + lv.Type().String() + ">"
+	}
+}
+
+// luaKeyString 把 table 的键转为 JSON 对象的 key；table/函数等作为键时不输出地址。
+func luaKeyString(k lua.LValue) string {
+	switch kv := k.(type) {
+	case lua.LString:
+		return string(kv)
+	case lua.LNumber, lua.LBool:
+		return kv.String()
+	default:
+		return "<" + k.Type().String() + ">"
 	}
 }
 
