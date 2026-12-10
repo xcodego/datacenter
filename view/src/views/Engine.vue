@@ -311,7 +311,14 @@
               :loading="queryCanceling"
               @click="cancelRun"
             >{{ queryCanceling ? '取消中…' : '取消' }}</el-button>
-            <el-button :loading="running" @click="saveCurrentQuery">保存</el-button>
+            <el-button :loading="running" @click="saveCurrentQuery()">保存</el-button>
+            <el-button
+              v-if="canFormatQuery"
+              :disabled="running || !hasSQLSelection"
+              @click="formatCurrentQuery"
+            >
+              格式化选中
+            </el-button>
             <el-button link type="danger" :disabled="running" @click="deleteCurrentQuery">删除</el-button>
             <span style="color:#909399;font-size:12px">
               ⌘/Ctrl + Enter：有选中执行选中，否则执行全部
@@ -2676,6 +2683,7 @@ import {
   type MongoParsed,
 } from '@/utils/mongoShell'
 import { redisCompletionSource } from '@/utils/redisCommands'
+import { formatEsDSLChecked, formatRedisChecked, formatSQLChecked, type FormatResult } from '@/utils/formatQuery'
 import { formatRisingWaveSQL } from '@/utils/formatRisingWaveSql'
 
 type ColumnDef = {
@@ -3920,9 +3928,24 @@ const queryEditorExtensions = computed(() => [
           return true
         },
       },
+      {
+        key: 'Shift-Alt-f',
+        run: () => {
+          if (canFormatQuery.value) {
+            formatCurrentQuery()
+            return true
+          }
+          return false
+        },
+      },
     ]),
   ),
 ])
+
+const canFormatQuery = computed(() => {
+  const lang = caps.value.queryLang
+  return lang === 'sql' || lang === 'redis' || lang === 'es-dsl'
+})
 const columnNameOptions = computed(() =>
   schemaRows.value.map((c) => c.name.trim()).filter(Boolean),
 )
@@ -5808,7 +5831,7 @@ async function startCreateQuery() {
   }
 }
 
-async function saveCurrentQuery() {
+async function saveCurrentQuery(successMsg = '已保存') {
   const q = currentQuery.value
   if (!q) return
   try {
@@ -5823,10 +5846,40 @@ async function saveCurrentQuery() {
     })
     const idx = savedQueries.value.findIndex((item) => item.id === q.id)
     if (idx >= 0) savedQueries.value[idx] = updated
-    ElMessage.success('已保存')
+    ElMessage.success(successMsg)
   } catch (e: any) {
     ElMessage.error(e.message)
   }
+}
+
+function formatQueryTextByLang(raw: string): FormatResult {
+  const lang = caps.value.queryLang
+  if (lang === 'redis') return formatRedisChecked(raw)
+  if (lang === 'es-dsl') return formatEsDSLChecked(raw)
+  return formatSQLChecked(raw)
+}
+
+async function formatCurrentQuery() {
+  if (running.value || !canFormatQuery.value) return
+  const view = queryEditorView
+  if (!view) return
+  const sel = view.state.selection.main
+  if (sel.from === sel.to) {
+    ElMessage.warning('请先选中要格式化的内容')
+    return
+  }
+  const selected = view.state.sliceDoc(sel.from, sel.to)
+  const res = formatQueryTextByLang(selected)
+  if (!res.ok) {
+    ElMessage.error(res.error)
+    return
+  }
+  view.dispatch({
+    changes: { from: sel.from, to: sel.to, insert: res.text },
+    selection: { anchor: sel.from, head: sel.from + res.text.length },
+  })
+  sql.value = view.state.doc.toString()
+  await saveCurrentQuery('已格式化选中并保存')
 }
 
 async function deleteCurrentQuery() {

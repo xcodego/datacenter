@@ -67,9 +67,17 @@
               plain
               :disabled="running"
               :loading="saving"
-              @click="saveQuery"
+              @click="saveQuery()"
             >
               保存
+            </el-button>
+            <el-button
+              size="small"
+              plain
+              :disabled="running || saving"
+              @click="formatAndSave"
+            >
+              格式化
             </el-button>
             <el-button
               size="small"
@@ -223,6 +231,7 @@ import { oneDark } from '@codemirror/theme-one-dark'
 import { Prec } from '@codemirror/state'
 import { keymap } from '@codemirror/view'
 import { ws, type WSEvent } from '@/ws'
+import { formatLua } from '@/utils/formatLua'
 import LuaHelpDrawer from './LuaHelpDrawer.vue'
 
 const LUA_ENGINE_KEY = '__lua__'
@@ -287,6 +296,13 @@ const editorExtensions = [
         key: 'Mod-Enter',
         run: () => {
           runScript()
+          return true
+        },
+      },
+      {
+        key: 'Shift-Alt-f',
+        run: () => {
+          formatAndSave()
           return true
         },
       },
@@ -467,7 +483,7 @@ function selectQuery(q: SavedQuery) {
   statusText.value = ''
 }
 
-async function saveQuery() {
+async function saveQuery(successMsg = '已保存') {
   if (currentId.value === null) {
     ElMessage.warning('请先新建或选择一个脚本')
     return
@@ -479,12 +495,18 @@ async function saveQuery() {
       payload: { id: currentId.value, name: queryName.value, sql: code.value },
     })
     await loadQueries()
-    ElMessage.success('已保存')
+    ElMessage.success(successMsg)
   } catch (e: any) {
     ElMessage.error(e?.message || '保存失败')
   } finally {
     saving.value = false
   }
+}
+
+async function formatAndSave() {
+  if (running.value || saving.value || currentId.value === null) return
+  code.value = formatLua(code.value)
+  await saveQuery('已格式化并保存')
 }
 
 async function deleteQuery() {
