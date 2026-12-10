@@ -157,3 +157,27 @@ a { color: inherit; text-decoration: none; }
 @media (max-width: 900px) {
   .engine-layout { grid-template-columns: 1fr; }
 }
+
+/* SINK/CDC 双选项确认框：长文案按钮纵向排布，避免横向挤叠 */
+.sink-confirm-box {
+  width: 460px;
+  max-width: calc(100vw - 32px);
+}
+.sink-confirm-box .el-message-box__message {
+  max-width: 100%;
+}
+.sink-confirm-box .sink-confirm-list {
+  margin: 8px 0 0;
+  padding-left: 1.25em;
+  line-height: 1.7;
+}
+.sink-confirm-box .el-message-box__btns {
+  flex-wrap: wrap;
+  flex-direction: column-reverse;
+  align-items: stretch;
+  gap: 8px;
+}
+.sink-confirm-box .el-message-box__btns .el-button {
+  margin: 0 !important;
+  width: 100%;
+}

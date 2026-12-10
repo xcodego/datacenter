@@ -9,10 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"datacenter/app"
 	"datacenter/engine"
 	"datacenter/jsonsql"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.uber.org/zap"
 )
 
 const validateTimeout = 15 * time.Second
@@ -217,6 +219,15 @@ func validateTarget(ctx context.Context, t *target, table string, cols []string,
 			if _, ok := have[strings.ToLower(c)]; !ok {
 				return fmt.Errorf("unknown column %q in %s.%s", c, t.name, table)
 			}
+		}
+		// TiDB：创建下游时查出 AUTO_RANDOM 列（upsert 时忽略；unique_id 列除外）。
+		if ar, err := sqlTiDBAutoRandomColumns(qctx, t, table); err != nil {
+			return err
+		} else if len(ar) > 0 {
+			app.Logger.Info("sink validate tidb auto_random columns",
+				zap.String("engine", t.name),
+				zap.String("table", table),
+				zap.Strings("columns", ar))
 		}
 	case t.es != nil:
 		have, err := esIndexFields(qctx, t, table)

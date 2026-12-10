@@ -220,7 +220,15 @@ function evalMongoExpr(src: string): unknown {
     const ObjectId = (id) => ({ $oid: String(id) });
     const ISODate = (s) => ({ $date: s != null && s !== '' ? new Date(s).toISOString() : new Date().toISOString() });
     const NumberInt = (n) => Number(n);
-    const NumberLong = (n) => Number(n);
+    // 超出 Number.MAX_SAFE_INTEGER 时保留字符串，避免 Long 丢精度
+    const NumberLong = (n) => {
+      const s = String(n);
+      try {
+        const bi = BigInt(s);
+        if (bi > BigInt(Number.MAX_SAFE_INTEGER) || bi < BigInt(Number.MIN_SAFE_INTEGER)) return s;
+      } catch {}
+      return Number(s);
+    };
     const NumberDecimal = (n) => String(n);
     const UUID = (s) => String(s);
     const MinKey = () => ({ $minKey: 1 });

@@ -6,6 +6,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"datacenter/app"
+
+	"go.uber.org/zap"
 )
 
 func quoteIdent(typ, name string) string {
@@ -59,16 +63,22 @@ func sqlValue(v any) any {
 // writeSQLUpsert 一条多值 INSERT 写出。
 // mysql/tidb：ON DUPLICATE KEY UPDATE；doris（Unique Key）/ clickhouse（ReplacingMergeTree）/
 // risingwave（主键表默认 ON CONFLICT OVERWRITE）同键直接 INSERT 由表引擎覆盖。
+// TiDB AUTO_RANDOM 列默认从 upsert 列中忽略；若 unique_id 本身是 AUTO_RANDOM，则保留并开启
+// allow_auto_random_explicit_insert，以便按主键幂等同步。
 func writeSQLUpsert(ctx context.Context, cfg writerCfg, t *target, cols []string, rows []row) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	if len(cols) == 0 {
-		return fmt.Errorf("no columns for upsert")
-	}
 	uids := parseUniqueIDs(cfg.UniqueID)
 	if len(uids) == 0 {
 		return fmt.Errorf("unique_id required for upsert")
+	}
+	needAutoRandomInsert := false
+	if len(cfg.AutoRandomCols) > 0 {
+		cols, needAutoRandomInsert = filterUpsertColsSkipAutoRandom(cols, cfg.AutoRandomCols, uids)
+	}
+	if len(cols) == 0 {
+		return fmt.Errorf("no columns for upsert")
 	}
 	var b strings.Builder
 	b.WriteString("INSERT INTO ")
@@ -124,6 +134,9 @@ func writeSQLUpsert(ctx context.Context, cfg writerCfg, t *target, cols []string
 	default:
 		return fmt.Errorf("unsupported sql upsert type %s", t.typ)
 	}
+	if needAutoRandomInsert {
+		return execSQLAllowAutoRandom(ctx, t, b.String(), args...)
+	}
 	return execSQL(ctx, t, b.String(), args...)
 }
 
@@ -176,4 +189,35 @@ func execSQL(ctx context.Context, t *target, query string, args ...any) error {
 		return fmt.Errorf("sink sql on %s: %w", t.name, err)
 	}
 	return nil
+}
+
+// execSQLAllowAutoRandom 在同一连接上开启 TiDB 显式写入 AUTO_RANDOM，再执行 upsert。
+func execSQLAllowAutoRandom(ctx context.Context, t *target, query string, args ...any) error {
+	conn, err := t.sql.SQLDB().Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("sink sql on %s: %w", t.name, err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "SET @@allow_auto_random_explicit_insert = 1"); err != nil {
+		return fmt.Errorf("sink sql on %s: enable allow_auto_random_explicit_insert: %w", t.name, err)
+	}
+	if _, err := conn.ExecContext(ctx, query, args...); err != nil {
+		return fmt.Errorf("sink sql on %s: %w", t.name, err)
+	}
+	return nil
+}
+
+// loadTiDBAutoRandomCols 启动下游时加载 AUTO_RANDOM 列到 writerCfg。
+func loadTiDBAutoRandomCols(ctx context.Context, t *target, table string) ([]string, error) {
+	cols, err := sqlTiDBAutoRandomColumns(ctx, t, table)
+	if err != nil {
+		return nil, err
+	}
+	if len(cols) > 0 {
+		app.Logger.Info("sink tidb auto_random columns",
+			zap.String("engine", t.name),
+			zap.String("table", table),
+			zap.Strings("columns", cols))
+	}
+	return cols, nil
 }

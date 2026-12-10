@@ -20,6 +20,7 @@ func parseSQL(sql string) (*selectStmt, error) {
 	if p.err != nil {
 		return nil, p.err
 	}
+	_ = p.matchByte(';') // allow optional trailing semicolon
 	p.skip()
 	if p.i < len(p.s) {
 		return nil, fmt.Errorf("unexpected trailing input at %d", p.i)

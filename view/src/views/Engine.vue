@@ -2595,6 +2595,7 @@ import { keymap, EditorView } from '@codemirror/view'
 import { Prec } from '@codemirror/state'
 import Sortable from 'sortablejs'
 import { ws } from '@/ws'
+import { parseJSONLossless } from '@/jsonLossless'
 import { getEngineCaps, useEngines } from '@/stores/engines'
 import {
   isMongoRead,
@@ -3541,16 +3542,37 @@ const kafkaDataCellVisible = ref(false)
 const kafkaDataCellTitle = ref('')
 const kafkaDataCellContent = ref('')
 
-function formatKafkaDataCellText(raw: string): string {
+/** Pretty-print JSON without losing integers beyond Number.MAX_SAFE_INTEGER. */
+function prettyJsonPreserveInts(raw: string): string {
   const s = String(raw ?? '')
   const t = s.trim()
   if (!t) return s
   if (!(t.startsWith('{') || t.startsWith('['))) return s
   try {
-    return JSON.stringify(JSON.parse(t), null, 2)
+    const max = BigInt(Number.MAX_SAFE_INTEGER)
+    const min = BigInt(Number.MIN_SAFE_INTEGER)
+    const marked = t.replace(
+      /"(?:\\.|[^"\\])*"|(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/g,
+      (m, num?: string) => {
+        if (num === undefined) return m
+        if (/[.eE]/.test(num)) return m
+        try {
+          const bi = BigInt(num)
+          if (bi > max || bi < min) return `"__I__${num}"`
+        } catch {
+          /* keep as-is */
+        }
+        return m
+      },
+    )
+    return JSON.stringify(JSON.parse(marked), null, 2).replace(/"__I__(-?\d+)"/g, '$1')
   } catch {
     return s
   }
+}
+
+function formatKafkaDataCellText(raw: string): string {
+  return prettyJsonPreserveInts(raw)
 }
 
 function openKafkaDataCell(kind: 'Key' | 'Value', raw: string) {
@@ -4295,7 +4317,7 @@ function deleteEsIndex() {
 async function executeEsMutateSQL() {
   let payload: Record<string, unknown>
   try {
-    payload = JSON.parse(confirmSQL.value.trim())
+    payload = parseJSONLossless(confirmSQL.value.trim())
   } catch {
     ElMessage.warning('不是合法 JSON')
     return
@@ -5112,7 +5134,7 @@ function confirmSetOffsets() {
 async function executeKafkaMutateSQL() {
   let parsed: unknown
   try {
-    parsed = JSON.parse(confirmSQL.value.trim())
+    parsed = parseJSONLossless(confirmSQL.value.trim())
   } catch {
     ElMessage.warning('不是合法 JSON')
     return
@@ -5203,7 +5225,7 @@ function parseKafkaQuery(text: string): { action: 'query' | 'mutate'; payload: R
   if (!raw) throw new Error('Kafka 查询为空')
   let obj: any
   try {
-    obj = JSON.parse(raw)
+    obj = parseJSONLossless(raw)
   } catch {
     throw new Error('须为合法 JSON 对象')
   }
@@ -5679,7 +5701,7 @@ function parseEsDevTools(text: string): {
   let body: Record<string, unknown> = {}
   if (bodyText) {
     try {
-      const parsed = JSON.parse(bodyText)
+      const parsed = parseJSONLossless(bodyText)
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('body 须为 JSON 对象')
       }
@@ -6656,11 +6678,7 @@ function formatMaybeJSON(v: any): string {
     (t.startsWith('{') && t.endsWith('}')) ||
     (t.startsWith('[') && t.endsWith(']'))
   ) {
-    try {
-      return JSON.stringify(JSON.parse(t), null, 2)
-    } catch {
-      /* ignore */
-    }
+    return prettyJsonPreserveInts(s)
   }
   return s
 }
@@ -9127,7 +9145,7 @@ function publishToQueue() {
 async function executeRmqMutateSQL() {
   let parsed: unknown
   try {
-    parsed = JSON.parse(confirmSQL.value.trim())
+    parsed = parseJSONLossless(confirmSQL.value.trim())
   } catch {
     ElMessage.warning('不是合法 JSON')
     return
@@ -9514,7 +9532,7 @@ async function runQuery() {
     let payload: any
     const type = engine.value?.type || ''
     if (type.startsWith('redis')) payload = { command: editor.value }
-    else payload = JSON.parse(editor.value)
+    else payload = parseJSONLossless(editor.value)
     result.value = await ws.request('query', { engine: name.value, payload })
   } catch (e: any) {
     error.value = e.message
@@ -9533,7 +9551,7 @@ async function runMutate() {
   error.value = ''
   result.value = null
   try {
-    const payload = JSON.parse(mutateJSON.value)
+    const payload = parseJSONLossless(mutateJSON.value)
     result.value = await ws.request('mutate', { engine: name.value, payload })
   } catch (e: any) {
     error.value = e.message

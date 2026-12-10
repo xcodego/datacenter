@@ -767,11 +767,13 @@ async function drop(row: CDCItem) {
     const group = `cdc.${row.name}`
     try {
       await ElMessageBox.confirm(
-        `删除 TiDB CDC「${row.name}」？\n消费组：${group}`,
+        `删除 TiDB CDC「${row.name}」？<br/>消费组：${group}`,
         '删除确认',
         {
           type: 'warning',
+          dangerouslyUseHTMLString: true,
           distinguishCancelAndClose: true,
+          customClass: 'sink-confirm-box',
           confirmButtonText: '删除任务并删除消费组',
           cancelButtonText: '仅删除任务，保留消费组',
         },

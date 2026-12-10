@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -365,12 +366,33 @@ func quoteIdent(s string) string {
 	return "`" + strings.ReplaceAll(s, "`", "``") + "`"
 }
 
+// jsMaxSafeInteger 是 JS Number.MAX_SAFE_INTEGER；超出后 JSON 传到前端会丢精度。
+const jsMaxSafeInteger = int64(9007199254740991)
+
 func asString(v any) any {
 	switch t := v.(type) {
 	case nil:
 		return nil
 	case []byte:
 		return string(t)
+	case int64:
+		if t > jsMaxSafeInteger || t < -jsMaxSafeInteger {
+			return strconv.FormatInt(t, 10)
+		}
+		return t
+	case int32:
+		return int64(t)
+	case int:
+		return asString(int64(t))
+	case uint64:
+		if t > uint64(jsMaxSafeInteger) {
+			return strconv.FormatUint(t, 10)
+		}
+		return t
+	case uint32:
+		return uint64(t)
+	case uint:
+		return asString(uint64(t))
 	default:
 		return t
 	}

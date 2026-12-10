@@ -487,6 +487,13 @@ func runDownstreamOnce(ctx context.Context, stopping <-chan struct{}, sink app.S
 		return err
 	}
 	wcfg := writerCfgFrom(sink, ds)
+	if t.sql != nil && strings.TrimSpace(ds.DstTable) != "" {
+		arCols, errAR := loadTiDBAutoRandomCols(ctx, t, ds.DstTable)
+		if errAR != nil {
+			return fmt.Errorf("load tidb auto_random columns: %w", errAR)
+		}
+		wcfg.AutoRandomCols = arCols
+	}
 
 	var kw *kafka.Writer
 	if t.kafka != nil {

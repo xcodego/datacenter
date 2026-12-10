@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -18,12 +19,16 @@ func mongoCollection(cfg writerCfg, t *target) (*mongo.Collection, error) {
 	return t.mongo.MongoClient().Database(db).Collection(coll), nil
 }
 
-// mongoValue 把 json.Number 转为 int64/float64，递归处理对象与数组。
+// mongoValue 把 json.Number 转为 int64/uint64/float64，递归处理对象与数组。
+// 优先整型，避免大整数走 float64 丢精度。
 func mongoValue(v any) any {
 	switch x := v.(type) {
 	case json.Number:
 		if n, err := x.Int64(); err == nil {
 			return n
+		}
+		if u, err := strconv.ParseUint(x.String(), 10, 64); err == nil {
+			return u
 		}
 		if f, err := x.Float64(); err == nil {
 			return f

@@ -791,10 +791,10 @@ const form = reactive({
   offset: 'earliest',
   batch_size: 5000,
   batch_ms: 1000,
-  topic_partitions: 3,
+  topic_partitions: 1,
   topic_replication: 1,
   retention_ms: '7d',
-  retention_bytes: '不限',
+  retention_bytes: '10gb',
 })
 
 type CreateDownDraft = {
@@ -819,10 +819,10 @@ const downForm = reactive({
   offset: 'earliest',
   key_template: '',
   enable_delete: false,
-  topic_partitions: 3,
+  topic_partitions: 1,
   topic_replication: 1,
   retention_ms: '7d',
-  retention_bytes: '不限',
+  retention_bytes: '10gb',
 })
 
 const isAdmin = computed(() => ws.getAuth()?.role === 'admin')
@@ -1070,10 +1070,10 @@ function resetForm() {
     offset: 'earliest',
     batch_size: 5000,
     batch_ms: 1000,
-    topic_partitions: 3,
+    topic_partitions: 1,
     topic_replication: 1,
     retention_ms: '7d',
-    retention_bytes: '不限',
+    retention_bytes: '10gb',
   })
   if (kafka) void loadTopics(kafka)
 }
@@ -1086,10 +1086,10 @@ function resetDownForm() {
     offset: 'earliest',
     key_template: '',
     enable_delete: false,
-    topic_partitions: 3,
+    topic_partitions: 1,
     topic_replication: 1,
     retention_ms: '7d',
-    retention_bytes: '不限',
+    retention_bytes: '10gb',
   })
   downDstObjects.value = []
 }
@@ -1362,11 +1362,13 @@ async function dropDownstream(sink: SinkItem, ds: DownstreamItem) {
   let deleteGroup = false
   try {
     await ElMessageBox.confirm(
-      `删除下游「${ds.name}」？\n消费组：${group}\n投射任务与其它下游不受影响。`,
+      `删除下游「${ds.name}」？<br/>消费组：${group}<br/>投射任务与其它下游不受影响。`,
       '删除下游确认',
       {
         type: 'warning',
+        dangerouslyUseHTMLString: true,
         distinguishCancelAndClose: true,
+        customClass: 'sink-confirm-box',
         confirmButtonText: '删除下游并删除消费组',
         cancelButtonText: '仅删除下游，保留消费组',
       },
@@ -1532,11 +1534,13 @@ async function pause(row: SinkItem) {
   let scope = 'project'
   try {
     await ElMessageBox.confirm(
-      `暂停 SINK「${row.name}」？\n下游数：${(row.downstreams || []).length}`,
+      `暂停 SINK「${row.name}」？<br/>下游数：${(row.downstreams || []).length}`,
       '暂停范围',
       {
         type: 'warning',
+        dangerouslyUseHTMLString: true,
         distinguishCancelAndClose: true,
+        customClass: 'sink-confirm-box',
         confirmButtonText: '暂停投射及全部下游',
         cancelButtonText: '仅暂停投射',
       },
@@ -1566,11 +1570,13 @@ async function resume(row: SinkItem) {
   let scope = 'project'
   try {
     await ElMessageBox.confirm(
-      `恢复 SINK「${row.name}」？\n下游数：${(row.downstreams || []).length}`,
+      `恢复 SINK「${row.name}」？<br/>下游数：${(row.downstreams || []).length}`,
       '恢复范围',
       {
         type: 'info',
+        dangerouslyUseHTMLString: true,
         distinguishCancelAndClose: true,
+        customClass: 'sink-confirm-box',
         confirmButtonText: '恢复全部下游',
         cancelButtonText: '仅恢复投射',
       },
@@ -1602,17 +1608,21 @@ async function drop(row: SinkItem) {
   let deleteGroup = false
   try {
     await ElMessageBox.confirm(
-      `删除 SINK「${row.name}」将全部移除：\n` +
-        `· 投射定义与投射 worker\n` +
-        `· 全部下游（${downN}）定义与 worker\n` +
-        `· 投射 topic ${row.output_topic || `sink.output.${row.name}`}\n` +
-        `· 投射消费组 ${group} 及全部下游消费组`,
+      `删除 SINK「${row.name}」将全部移除：` +
+        `<ul class="sink-confirm-list">` +
+        `<li>投射定义与投射 worker</li>` +
+        `<li>全部下游（${downN}）定义与 worker</li>` +
+        `<li>投射 topic ${row.output_topic || `sink.output.${row.name}`}</li>` +
+        `<li>投射消费组 ${group} 及全部下游消费组</li>` +
+        `</ul>`,
       '删除确认',
       {
         type: 'warning',
+        dangerouslyUseHTMLString: true,
         distinguishCancelAndClose: true,
+        customClass: 'sink-confirm-box',
         confirmButtonText: '全部删除（含消费组）',
-        cancelButtonText: '删除定义与 topic，保留消费组',
+        cancelButtonText: '删除(保留消费组)',
       },
     )
     deleteGroup = true

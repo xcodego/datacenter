@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -347,6 +348,22 @@ func sanitizeValue(v any) any {
 			m[e.Key] = e.Value
 		}
 		return sanitizeBSON(m)
+	case int64:
+		if t > jsMaxSafeInteger || t < -jsMaxSafeInteger {
+			return strconv.FormatInt(t, 10)
+		}
+		return t
+	case int32:
+		return int64(t)
+	case int:
+		return sanitizeValue(int64(t))
+	case uint64:
+		if t > uint64(jsMaxSafeInteger) {
+			return strconv.FormatUint(t, 10)
+		}
+		return t
+	case uint32:
+		return uint64(t)
 	default:
 		return t
 	}

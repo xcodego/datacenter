@@ -157,7 +157,7 @@ type CreateRequest struct {
 
 func normalizeTopicCreate(partitions, replication int) (int, int) {
 	if partitions < 1 {
-		partitions = 3
+		partitions = 1
 	}
 	if replication < 1 {
 		replication = 1

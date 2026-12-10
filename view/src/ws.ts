@@ -1,3 +1,5 @@
+import { parseJSONLossless } from '@/jsonLossless'
+
 export type AuthState = {
   token: string
   username: string
@@ -80,7 +82,8 @@ class WSClient {
       }
       sock.onmessage = (ev) => {
         try {
-          const msg = JSON.parse(ev.data)
+          // 保留超出 Number.MAX_SAFE_INTEGER 的整数（如 TiDB AUTO_RANDOM id），避免查询结果丢精度
+          const msg = parseJSONLossless(ev.data)
           const p = this.pending.get(msg.id)
           if (!p) return
           this.pending.delete(msg.id)

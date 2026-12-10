@@ -314,7 +314,9 @@ func convertCanalJSON(raw []byte) ([]event, error) {
 		return nil, nil
 	}
 	var in canalEvent
-	if err := json.Unmarshal(raw, &in); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&in); err != nil {
 		return nil, err
 	}
 	if in.IsDDL {
@@ -397,6 +399,8 @@ func convertCanalValue(v any, mysqlType string) any {
 	s, ok := v.(string)
 	if !ok {
 		switch x := v.(type) {
+		case json.Number:
+			return convertCanalValue(x.String(), mysqlType)
 		case float64, bool, int64, int, uint64:
 			return x
 		default:

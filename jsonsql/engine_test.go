@@ -103,6 +103,22 @@ func TestFreezeAndBuiltinOverride(t *testing.T) {
 	}
 }
 
+func TestTrailingSemicolon(t *testing.T) {
+	eng := New()
+	eng.Freeze()
+	for _, sql := range []string{
+		`SELECT o AS _op WHERE t = 'cdc_test_user';`,
+		`SELECT o AS _op WHERE t = 'cdc_test_user' ; `,
+	} {
+		if _, err := eng.Compile(sql); err != nil {
+			t.Fatalf("sql %q: %v", sql, err)
+		}
+	}
+	if _, err := eng.Compile(`SELECT o AS _op; SELECT 1`); err == nil {
+		t.Fatal("expected error for multiple statements")
+	}
+}
+
 func TestCompileFailKeepsOldPlan(t *testing.T) {
 	eng := New()
 	eng.Freeze()
