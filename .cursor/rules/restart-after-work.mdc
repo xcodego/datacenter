@@ -1,5 +1,5 @@
 ---
-description: 做完事后重启 datacenter：先 kill -9 上次 PID，再脱离会话启新进程并写 PID
+description: 做完事后重启 datacenter：PID 写仓库根目录，先 kill -9 再脱离会话启新进程
 alwaysApply: true
 ---
 
@@ -11,17 +11,19 @@ alwaysApply: true
 
 `main` 会监听 `SIGTERM`。Agent Shell 收尾常给进程组发 SIGTERM，`nohup` 只挡 SIGHUP，**挡不住**，进程会「看起来启动成功、过几秒又没了」。
 
-启动必须：**新 session 脱离当前 shell 进程组**，并写入 `/tmp/datacenter.pid`。
+启动必须：**新 session 脱离当前 shell 进程组**，PID 写入**仓库根目录**的 `datacenter.pid`（已 gitignore，勿提交）。
 
 ## 启动（唯一允许）
+
+在仓库根目录执行：
 
 ```bash
 python3 - <<'PY'
 import os, sys
-os.chdir("/Users/kent/Documents/github/datacenter")
+os.chdir("/Users/zhms/Documents/github/datacenter")
 pid = os.fork()
 if pid > 0:
-    open("/tmp/datacenter.pid", "w").write(str(pid) + "\n")
+    open("datacenter.pid", "w").write(str(pid) + "\n")
     sys.exit(0)
 os.setsid()
 log = open("/tmp/datacenter.log", "ab", buffering=0)
@@ -31,7 +33,7 @@ os.execve("./datacenter", ["./datacenter"], os.environ)
 PY
 ```
 
-- PID 必须写入 `/tmp/datacenter.pid`
+- PID 必须写入仓库根目录 `datacenter.pid`（相对路径，勿写 `/tmp`）
 - Shell `block_until_ms` ≤ 5s（只确认起来）
 - 确认 log 有 `http server starting`，且监听 PID **等于** pid 文件
 
@@ -43,7 +45,7 @@ PY
 
 ```bash
 # 1) 强制结束上次启动的进程
-kill -9 "$(cat /tmp/datacenter.pid)" 2>/dev/null
+kill -9 "$(cat datacenter.pid)" 2>/dev/null
 lsof -tiTCP:3206 -sTCP:LISTEN | xargs kill -9 2>/dev/null
 sleep 0.5
 

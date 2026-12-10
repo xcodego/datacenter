@@ -1,5 +1,6 @@
 meta.db
 datacenter
+datacenter.pid
 view/node_modules/
 view/dist/
 *.log
