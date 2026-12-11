@@ -46,6 +46,9 @@ func runLuaScript(
 	L.SetGlobal("dofile", lua.LNil)
 	L.SetGlobal("loadfile", lua.LNil)
 
+	// 用 Go strings.Builder 重写 table.concat，避免 gopher-lua 默认实现 2000+ 项触发 registry overflow 且 O(n^2)
+	overrideFastTableConcat(L)
+
 	// 安全 os 子集：time / clock / date / difftime
 	openSafeOS(L)
 
@@ -342,7 +345,103 @@ func openEngineLib(L *lua.LState, ctx context.Context, reg *engine.Registry) {
 	L.SetGlobal("engine", mod)
 }
 
+func overrideFastTableConcat(L *lua.LState) {
+	tbl, ok := L.GetGlobal(lua.TabLibName).(*lua.LTable)
+	if !ok {
+		return
+	}
+	tbl.RawSetString("concat", L.NewFunction(func(L *lua.LState) int {
+		list := L.CheckTable(1)
+		sep := L.OptString(2, "")
+		i := L.OptInt(3, 1)
+		j := L.OptInt(4, list.MaxN())
+		if i > j {
+			L.Push(lua.LString(""))
+			return 1
+		}
+		var b strings.Builder
+		for idx := i; idx <= j; idx++ {
+			if idx > i && sep != "" {
+				b.WriteString(sep)
+			}
+			v := list.RawGetInt(idx)
+			switch x := v.(type) {
+			case lua.LString:
+				b.WriteString(string(x))
+			case lua.LNumber:
+				b.WriteString(x.String())
+			default:
+				L.RaiseError("invalid value (%s) at index %d in table for 'concat'", v.Type().String(), idx)
+				return 0
+			}
+		}
+		L.Push(lua.LString(b.String()))
+		return 1
+	}))
+}
+
 func structToLua(L *lua.LState, v any) lua.LValue {
+	switch res := v.(type) {
+	case *engine.QueryResult:
+		if res == nil {
+			return lua.LNil
+		}
+		tbl := L.NewTable()
+		if len(res.Columns) > 0 {
+			cols := L.NewTable()
+			for i, c := range res.Columns {
+				cols.RawSetInt(i+1, lua.LString(c))
+			}
+			tbl.RawSetString("columns", cols)
+		}
+		if len(res.Rows) > 0 {
+			rows := L.NewTable()
+			for i, row := range res.Rows {
+				rt := L.NewTable()
+				for j, cell := range row {
+					rt.RawSetInt(j+1, goToLua(L, cell))
+				}
+				rows.RawSetInt(i+1, rt)
+			}
+			tbl.RawSetString("rows", rows)
+		}
+		if len(res.Docs) > 0 {
+			docs := L.NewTable()
+			for i, doc := range res.Docs {
+				docs.RawSetInt(i+1, goToLua(L, doc))
+			}
+			tbl.RawSetString("docs", docs)
+		}
+		if res.Raw != nil {
+			tbl.RawSetString("raw", goToLua(L, res.Raw))
+		}
+		if res.Limit != 0 {
+			tbl.RawSetString("limit", lua.LNumber(res.Limit))
+		}
+		if res.Offset != 0 {
+			tbl.RawSetString("offset", lua.LNumber(res.Offset))
+		}
+		if res.HasMore {
+			tbl.RawSetString("has_more", lua.LTrue)
+		}
+		if res.Message != "" {
+			tbl.RawSetString("message", lua.LString(res.Message))
+		}
+		return tbl
+	case *engine.MutateResult:
+		if res == nil {
+			return lua.LNil
+		}
+		tbl := L.NewTable()
+		tbl.RawSetString("affected", lua.LNumber(res.Affected))
+		if res.Message != "" {
+			tbl.RawSetString("message", lua.LString(res.Message))
+		}
+		if res.Raw != nil {
+			tbl.RawSetString("raw", goToLua(L, res.Raw))
+		}
+		return tbl
+	}
 	b, err := gojson.Marshal(v)
 	if err != nil {
 		return lua.LNil
@@ -449,22 +548,66 @@ func goToLua(L *lua.LState, v any) lua.LValue {
 		return lua.LBool(val)
 	case string:
 		return lua.LString(val)
+	case []byte:
+		return lua.LString(string(val))
 	case int:
+		return lua.LNumber(val)
+	case int8:
+		return lua.LNumber(val)
+	case int16:
+		return lua.LNumber(val)
+	case int32:
 		return lua.LNumber(val)
 	case int64:
 		return lua.LNumber(val)
+	case uint:
+		return lua.LNumber(val)
+	case uint8:
+		return lua.LNumber(val)
+	case uint16:
+		return lua.LNumber(val)
+	case uint32:
+		return lua.LNumber(val)
+	case uint64:
+		return lua.LNumber(val)
+	case float32:
+		return lua.LNumber(val)
 	case float64:
 		return lua.LNumber(val)
+	case time.Time:
+		return lua.LString(val.Format(time.RFC3339))
+	case []string:
+		tbl := L.NewTable()
+		for i, item := range val {
+			tbl.RawSetInt(i+1, lua.LString(item))
+		}
+		return tbl
 	case []any:
 		tbl := L.NewTable()
 		for i, item := range val {
 			tbl.RawSetInt(i+1, goToLua(L, item))
 		}
 		return tbl
+	case [][]any:
+		tbl := L.NewTable()
+		for i, row := range val {
+			rt := L.NewTable()
+			for j, cell := range row {
+				rt.RawSetInt(j+1, goToLua(L, cell))
+			}
+			tbl.RawSetInt(i+1, rt)
+		}
+		return tbl
 	case map[string]any:
 		tbl := L.NewTable()
 		for k, item := range val {
 			tbl.RawSetString(k, goToLua(L, item))
+		}
+		return tbl
+	case []map[string]any:
+		tbl := L.NewTable()
+		for i, item := range val {
+			tbl.RawSetInt(i+1, goToLua(L, item))
 		}
 		return tbl
 	default:
