@@ -140,7 +140,7 @@
             </div>
             <Codemirror
               v-model="code"
-              placeholder="-- 在此编写 Lua 脚本，使用 while running() do ... sleep(5000) end 长期运行"
+              placeholder="-- 顶层代码只执行一次；定义 function loop() 后由引擎持续循环调用，点击「停止」优雅退出"
               :style="{ height: '100%', width: '100%' }"
               :autofocus="false"
               :disabled="isActive"
@@ -257,23 +257,26 @@ import { lua } from '@codemirror/legacy-modes/mode/lua'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { Prec } from '@codemirror/state'
 import { keymap } from '@codemirror/view'
+import { acceptCompletion } from '@codemirror/autocomplete'
 import { ws, type WSEvent } from '@/ws'
 import { formatLua } from '@/utils/formatLua'
+import { luaAutocompletion } from '@/utils/luaCompletion'
 import LuaHelpDrawer from './LuaHelpDrawer.vue'
 
 const LUA_ENGINE_KEY = '__lua__'
 
-const DEFAULT_SCRIPT_TEMPLATE = `-- 长期运行 Lua 任务模板
--- running() 在任务运行中返回 true，点击「停止」后变为 false
--- sleep(ms) 在收到停止信号时会立即唤醒返回，方便安全收尾
+const DEFAULT_SCRIPT_TEMPLATE = `-- 顶层代码在启动时只执行一次（适合初始化状态、配置、工具函数）
+-- 若定义了全局 function loop()，引擎会自动循环调用直到点击「停止」或 loop() 返回 false
+-- 若未定义 loop()，顶层代码执行完毕后任务自动正常退出
+-- sleep(ms) 在收到停止信号时会立即唤醒返回，方便本轮结束后优雅退出
 local round = 0
-while running() do
+
+function loop()
   round = round + 1
   print("第", round, "轮", os.date("%Y-%m-%d %H:%M:%S"))
   report({ round = round, updated_at = os.date("%H:%M:%S") })
   sleep(5000)
 end
-print("任务已优雅退出")
 `
 
 type LuaTaskSummary = {
@@ -355,8 +358,13 @@ const filteredScripts = computed(() => {
 const editorExtensions = [
   StreamLanguage.define(lua),
   oneDark,
+  luaAutocompletion,
   Prec.highest(
     keymap.of([
+      {
+        key: 'Tab',
+        run: acceptCompletion,
+      },
       {
         key: 'Mod-s',
         run: () => {

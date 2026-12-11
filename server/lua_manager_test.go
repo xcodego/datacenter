@@ -46,11 +46,11 @@ CREATE TABLE IF NOT EXISTS saved_queries (
 func TestLuaTaskGracefulStop(t *testing.T) {
 	setupTestMetaDB(t)
 	q, err := app.CreateSavedQuery(app.LuaEngineKey, "graceful", `
-		while running() do
+		function loop()
 			print("tick")
 			sleep(5000)
+			print("bye")
 		end
-		print("bye")
 	`)
 	if err != nil {
 		t.Fatalf("create query: %v", err)
@@ -159,7 +159,7 @@ func TestLuaTaskWhileTrueWithSleepNoFlood(t *testing.T) {
 func TestLuaTaskConfirmedEditableGuard(t *testing.T) {
 	setupTestMetaDB(t)
 	q, err := app.CreateSavedQuery(app.LuaEngineKey, "guard", `
-		while running() do
+		function loop()
 			sleep(5000)
 		end
 	`)
@@ -308,4 +308,45 @@ func TestLuaManagerPrintCapAndClear(t *testing.T) {
 		t.Fatalf("expected 0 lines after clear, got %d", len(loaded))
 	}
 	_ = context.Background()
+}
+
+func TestLuaTaskOptionalLoopAndReturnFalse(t *testing.T) {
+	// 1. 不定义 loop：顶层执行完直接正常退出，且全局 running 已移除
+	var prints1 []string
+	err := runLuaTaskScript(context.Background(), nil, nil, `
+		print("once", tostring(running == nil))
+	`, func(s string) { prints1 = append(prints1, s) }, nil)
+	if err != nil {
+		t.Fatalf("one-shot script failed: %v", err)
+	}
+	if len(prints1) != 1 || prints1[0] != "once\ttrue" {
+		t.Fatalf("unexpected one-shot prints: %v", prints1)
+	}
+
+	// 2. 定义 function loop() 且返回 false：循环执行若干次后主动正常退出
+	var prints2 []string
+	err = runLuaTaskScript(context.Background(), nil, nil, `
+		local n = 0
+		function loop()
+			n = n + 1
+			print("round=" .. n)
+			if n >= 3 then
+				return false
+			end
+		end
+	`, func(s string) { prints2 = append(prints2, s) }, nil)
+	if err != nil {
+		t.Fatalf("loop return false script failed: %v", err)
+	}
+	if len(prints2) != 3 || prints2[0] != "round=1" || prints2[2] != "round=3" {
+		t.Fatalf("unexpected loop prints: %v", prints2)
+	}
+
+	// 3. 全局 loop 不是函数：报错
+	err = runLuaTaskScript(context.Background(), nil, nil, `
+		loop = 123
+	`, nil, nil)
+	if err == nil {
+		t.Fatalf("expected error when global loop is not a function")
+	}
 }

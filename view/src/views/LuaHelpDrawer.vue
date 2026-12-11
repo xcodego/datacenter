@@ -35,7 +35,7 @@
               <tr><td>已开放</td><td><code>base</code>、<code>table</code>、<code>string</code>、<code>math</code>、<code>coroutine</code></td><td>完整 Lua 5.1 标准库（已移除 <code>dofile</code> / <code>loadfile</code>）</td></tr>
               <tr><td>安全 os</td><td><code>os.time</code>、<code>os.clock</code>、<code>os.date</code>、<code>os.difftime</code></td><td>仅保留时间函数，禁止 <code>os.execute</code> / <code>os.remove</code> / <code>os.getenv</code></td></tr>
               <tr><td>已禁用</td><td><code>io</code>、<code>package</code>、<code>debug</code></td><td>禁止读写本地文件、加载外部模块与调试注入</td></tr>
-              <tr><td>优雅停止</td><td><code>running()</code> + 可配置超时强停</td><td>点击「停止」先将 <code>running()</code> 置为 <code>false</code> 并唤醒 <code>sleep</code>；超过 <code>lua_stop_timeout_sec</code>（默认 10 秒）未退出则强制中断</td></tr>
+              <tr><td>循环与停止</td><td>可选 <code>function loop()</code> + <code>sleep(ms)</code></td><td>定义全局 <code>function loop()</code> 后由引擎自动循环调用；点击「停止」立即唤醒 <code>sleep</code>，本轮 <code>loop()</code> 结束后优雅退出；超过 <code>lua_stop_timeout_sec</code>（默认 10 秒）未退出则强制中断</td></tr>
             </tbody>
           </table>
 
@@ -46,10 +46,19 @@
             <li><strong>print / report 折叠面板</strong>：默认收起，输出均持久化保存在服务端（<code>print</code> 最多保留最新 <strong>10,000 行</strong>，超出自动删除最早记录）。仅在展开面板时拉取历史并实时推送，均支持手动清空。</li>
           </ul>
 
-          <h4>running() 与 sleep(ms)</h4>
-          <p>推荐在循环条件中使用 <code>while running() do ... end</code>：任务正常运行时 <code>running()</code> 返回 <code>true</code>；点击「停止」后立即变为 <code>false</code>，且正在等待的 <code>sleep(ms)</code> 会立即正常返回（不抛错），方便脚本做完收尾后优雅退出。若超过配置的停止超时时间（默认 10 秒）仍未退出，服务端会自动强制中止 VM。</p>
-          <pre class="help-code">local round = 0
-while running() do
+          <h4>执行模型：顶层初始化 + 可选 function loop()</h4>
+          <p>引擎内置了任务主循环，脚本无需手写 <code>while</code> 循环，支持两种写法：</p>
+          <ul>
+            <li><strong>一次性脚本（不定义 <code>loop</code>）</strong>：直接编写顶层代码，启动后顺序执行一次，执行完毕任务自动变为 <code>stopped</code>。</li>
+            <li><strong>长期运行任务（定义全局 <code>function loop()</code>）</strong>：顶层代码在启动时只执行一次（适合初始化变量、配置和工具函数）；随后引擎会持续循环调用 <code>loop()</code>，直到点击「停止」或 <code>loop()</code> 显式 <code>return false</code> 主动结束任务。</li>
+            <li><strong><code>sleep(ms)</code> 与优雅停止</strong>：在 <code>loop()</code> 中调用 <code>sleep(ms)</code> 控制轮询间隔；点击「停止」时正在等待的 <code>sleep(ms)</code> 会立刻正常返回（不抛错），当前这一轮 <code>loop()</code> 结束后引擎自动退出循环。若超过停止超时时间（默认 10 秒）仍未退出，服务端将强制中止 VM。</li>
+            <li><strong>与 <code>timer</code> 的区别</strong>：简单轮询/消息消费推荐用 <code>function loop()</code> + <code>sleep(ms)</code>；固定间隔或 Cron 定时任务可直接把 <code>timer.every</code> / <code>timer.cron</code> 写在顶层，无需再定义 <code>loop()</code>。</li>
+          </ul>
+          <pre class="help-code">-- 顶层初始化（启动时只执行一次）
+local round = 0
+
+-- 引擎自动循环调用 loop()，直到点击「停止」或 return false
+function loop()
   round = round + 1
   local ok, res = pcall(engine.query, "mysql", "SELECT NOW() AS ts")
   if ok then
@@ -58,9 +67,9 @@ while running() do
   else
     print("第", round, "轮失败:", res)
   end
-  sleep(5000) -- 点击「停止」时会立刻醒来，下一轮判断 running() == false 后退出
-end
-print("任务已优雅退出")</pre>
+  -- 返回 false 可主动正常结束任务，例如：if round >= 100 then return false end
+  sleep(5000) -- 点击「停止」时会立刻唤醒，本轮结束后引擎退出循环
+end</pre>
 
           <h4>timer 定时器模块</h4>
           <p>内置 <code>timer</code> 模块支持延迟执行、固定间隔循环以及 Cron 定时任务，所有定时器都会自动响应点击「停止」并优雅退出，回调返回 <code>false</code> 也可主动结束。</p>
@@ -138,7 +147,7 @@ end</pre>
         <div v-else-if="activeId === 'timer'" class="help-section">
           <h3>定时器模块（timer）</h3>
           <p class="help-desc">
-            内置 <code>timer</code> 模块用于编写周期巡检、延迟触发和 Cron 定时任务。所有定时器都会自动响应点击「停止」并优雅退出，无需手动写 <code>while running()</code> 循环。
+            内置 <code>timer</code> 模块用于编写周期巡检、延迟触发和 Cron 定时任务。所有定时器都会自动响应点击「停止」并优雅退出，直接写在顶层即可，无需定义 <code>function loop()</code>。
           </p>
 
           <h4>API 速查</h4>
@@ -666,9 +675,10 @@ print("发送结果:", r.affected, r.message)</pre>
 report(res)</pre>
 
           <h4>Consume（方式 2：按消费组 group_id 消费并自动提交 offset）</h4>
-          <p>传入 <code>group_id</code> 后按 Kafka Consumer Group 消费全部分区并自动提交位点，配合 <code>while running()</code> 与 <code>sleep</code> 持续消费（点击「停止」优雅退出）。</p>
+          <p>传入 <code>group_id</code> 后按 Kafka Consumer Group 消费全部分区并自动提交位点，配合 <code>function loop()</code> 与 <code>sleep</code> 持续消费（点击「停止」优雅退出）。</p>
           <pre class="help-code">local total = 0
-while running() do
+
+function loop()
   local res = engine.query("kafka", {
     topic = "order_events",
     group_id = "lua_worker_group",
@@ -737,9 +747,10 @@ engine.mutate("rabbitmq", {
 report(res)</pre>
 
           <h4>Consume（方式 2：消费并 ACK，传入 command = "consume" 或 "ack"）</h4>
-          <p>拉取消息并执行 ACK（从队列中移除）；结合 <code>while running()</code> 与 <code>sleep</code> 持续消费，点击「停止」优雅退出。</p>
+          <p>拉取消息并执行 ACK（从队列中移除）；结合 <code>function loop()</code> 与 <code>sleep</code> 持续消费，点击「停止」优雅退出。</p>
           <pre class="help-code">local total = 0
-while running() do
+
+function loop()
   local res = engine.query("rabbitmq", {
     queue = "demo_queue",
     command = "consume", -- 也支持 "ack"

@@ -521,7 +521,7 @@ func (m *LuaManager) runTaskLoop(
 	m.broadcastStatus(t.queryID)
 }
 
-// Stop triggers graceful stop (running() -> false, wakes sleep), and force-cancels after stopTimeout.
+// Stop triggers graceful stop (exits engine loop, wakes sleep), and force-cancels after stopTimeout.
 func (m *LuaManager) Stop(queryID int64) error {
 	t := m.getOrCreateTask(queryID)
 	t.mu.Lock()

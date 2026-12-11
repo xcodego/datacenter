@@ -100,7 +100,7 @@ func runLuaTaskScript(
 		return 0
 	}))
 
-	// 注入 running() -> 优雅停止检查：正常运行为 true，点击停止后变为 false
+	// 优雅停止检查：正常运行为 false，点击停止或取消后变为 true
 	isStopped := func() bool {
 		if ctx.Err() != nil {
 			return true
@@ -115,10 +115,6 @@ func runLuaTaskScript(
 			return false
 		}
 	}
-	L.SetGlobal("running", L.NewFunction(func(L *lua.LState) int {
-		L.Push(lua.LBool(!isStopped()))
-		return 1
-	}))
 
 	// 注入 sleep(ms) -> 支持优雅停止唤醒（仅唤醒一次，避免 while true 退化为 0ms 死循环）与 ctx 强停取消
 	stopWoken := false
@@ -166,6 +162,34 @@ func runLuaTaskScript(
 			return fmt.Errorf("已取消")
 		}
 		return err
+	}
+
+	// 可选的全局 function loop()：有则由引擎循环调用直至停止或返回 false，没有则执行完顶层代码后正常退出
+	lv := L.GetGlobal("loop")
+	if lv == lua.LNil {
+		return nil
+	}
+	loopFn, ok := lv.(*lua.LFunction)
+	if !ok {
+		return fmt.Errorf("全局 loop 必须是函数")
+	}
+
+	for !isStopped() {
+		if err := L.CallByParam(lua.P{
+			Fn:      loopFn,
+			NRet:    1,
+			Protect: true,
+		}); err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("已取消")
+			}
+			return err
+		}
+		ret := L.Get(-1)
+		L.Pop(1)
+		if ret == lua.LFalse {
+			break
+		}
 	}
 	return nil
 }
