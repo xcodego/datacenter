@@ -61,8 +61,12 @@ sleep 0.5
 cd view && npm run build && cd .. && go build -o datacenter .
 # 只改 Go：
 go build -o datacenter .
+# 每次 go build 后必须用固定证书签名（否则 macOS 会因哈希变化反复弹出「文件夹授权」）：
+codesign --force --sign "datacenter-local-codesign" --identifier com.kent.datacenter datacenter
 ```
 
-然后执行「先 kill -9 → 再启动」。前端 build 后必须再 `go build`（`//go:embed all:dist`）。
+然后执行「先 kill -9 → 再启动」。前端 build 后必须再 `go build` 并签名（`//go:embed all:dist`）。
+
+- 签名证书 `datacenter-local-codesign` 为本机自签名代码签名证书（已加入登录钥匙串并信任），编译产物若未签名或签名变化，授权会失效。
 
 用户明确说「先别重启」时跳过。

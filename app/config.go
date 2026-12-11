@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // DataSource holds connection settings for one configured engine.
@@ -76,9 +77,19 @@ func (d DataSource) Addrs() []string {
 
 // Config is the root config.yaml structure.
 type Config struct {
-	Port    int          `yaml:"port"`
-	Meta    string       `yaml:"meta"`
-	Engines []DataSource `yaml:"engines"`
+	Port              int          `yaml:"port"`
+	Meta              string       `yaml:"meta"`
+	LuaStopTimeoutSec int          `yaml:"lua_stop_timeout_sec"`
+	Engines           []DataSource `yaml:"engines"`
+}
+
+// LuaStopTimeout returns the graceful stop timeout for Lua long-running tasks.
+// Defaults to 10 seconds when unset or <= 0.
+func (c *Config) LuaStopTimeout() time.Duration {
+	if c == nil || c.LuaStopTimeoutSec <= 0 {
+		return 10 * time.Second
+	}
+	return time.Duration(c.LuaStopTimeoutSec) * time.Second
 }
 
 // EngineEntry is a named datasource from config.

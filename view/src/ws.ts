@@ -35,11 +35,20 @@ class WSClient {
   private openPromise: Promise<void> | null = null
   private listeners = new Set<() => void>()
   private eventListeners = new Set<EventHandler>()
+  private openListeners = new Set<() => void>()
 
   onEvent(fn: EventHandler) {
     this.eventListeners.add(fn)
     return () => {
       this.eventListeners.delete(fn)
+    }
+  }
+
+  /** 每次 WebSocket 建立连接（含断线重连）后触发，用于重新订阅等需要恢复的状态 */
+  onOpen(fn: () => void) {
+    this.openListeners.add(fn)
+    return () => {
+      this.openListeners.delete(fn)
     }
   }
 
@@ -79,7 +88,16 @@ class WSClient {
     this.openPromise = new Promise((resolve, reject) => {
       const sock = new WebSocket(url)
       this.ws = sock
-      sock.onopen = () => resolve()
+      sock.onopen = () => {
+        resolve()
+        this.openListeners.forEach((fn) => {
+          try {
+            fn()
+          } catch {
+            /* ignore listener errors */
+          }
+        })
+      }
       sock.onerror = () => reject(new Error('websocket error'))
       sock.onclose = () => {
         this.ws = null
@@ -93,8 +111,8 @@ class WSClient {
       sock.onmessage = (ev) => {
         try {
           const raw = String(ev.data)
-          // lua_print 仅包含纯文本日志，直接用原生 JSON.parse，避免高频输出时触发全文本正则扫描
-          const msg = raw.includes('"event":"lua_print"')
+          // lua_print / lua_task_print 仅包含纯文本日志，直接用原生 JSON.parse，避免高频输出时触发全文本正则扫描
+          const msg = (raw.includes('"event":"lua_print"') || raw.includes('"event":"lua_task_print"'))
             ? JSON.parse(raw)
             : parseJSONLossless(raw)
           if (msg.event) {

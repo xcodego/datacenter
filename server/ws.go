@@ -56,6 +56,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return conn.WriteJSON(resp) == nil
 	}
 
+	var luaClientID uint64
+	if s.luaMgr != nil {
+		luaClientID = s.luaMgr.RegisterClient(send)
+		defer s.luaMgr.UnregisterClient(luaClientID)
+	}
+
 	// 进行中的 query/mutate：id -> cancel，供客户端手动取消
 	var inflightMu sync.Mutex
 	inflight := map[string]context.CancelFunc{}
@@ -210,6 +216,25 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				}
 				send(wsResponse{ID: reqCopy.ID, OK: true, Data: map[string]any{"elapsed_ms": elapsed}})
 			}()
+			continue
+		case "lua_task_list", "lua_task_start", "lua_task_stop",
+			"lua_task_subscribe", "lua_task_unsubscribe",
+			"lua_task_clear_print", "lua_task_clear_report":
+			if app.GetSession(req.Token) == nil {
+				send(wsResponse{ID: req.ID, OK: false, Error: "unauthorized"})
+				continue
+			}
+			reqCopy := req
+			if reqCopy.Action == "lua_task_stop" {
+				// 优雅停止可能等待最多 lua_stop_timeout_sec 秒，放到协程里避免阻塞读循环
+				go func() {
+					send(s.handleLuaTask(luaClientID, &reqCopy))
+				}()
+				continue
+			}
+			if !send(s.handleLuaTask(luaClientID, &reqCopy)) {
+				return
+			}
 			continue
 		case "query", "mutate":
 			// 手动执行：不设超时，可被 cancel 中止；放到协程里，读循环才能继续接收 cancel
@@ -461,6 +486,14 @@ func (s *Server) handleSavedQueries(req *wsRequest) wsResponse {
 		if p.Engine == "" {
 			p.Engine = req.Engine
 		}
+		if p.Engine == app.LuaEngineKey && s.luaMgr != nil {
+			// 确定版本只能在任务停止后修改，并与 Start / ApplyDraft 串行化
+			unlock := s.luaMgr.LockTaskOp(p.ID)
+			defer unlock()
+			if err := s.luaMgr.EnsureConfirmedEditable(p.ID); err != nil {
+				return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+			}
+		}
 		q, err := app.UpdateSavedQuery(p.ID, p.Engine, p.Name, p.SQL)
 		if err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -476,6 +509,11 @@ func (s *Server) handleSavedQueries(req *wsRequest) wsResponse {
 		}
 		if p.Engine == "" {
 			p.Engine = req.Engine
+		}
+		if p.Engine == app.LuaEngineKey && s.luaMgr != nil {
+			if err := s.luaMgr.DeleteTask(p.ID); err != nil {
+				return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+			}
 		}
 		if err := app.DeleteSavedQuery(p.ID, p.Engine); err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
@@ -548,5 +586,112 @@ func (s *Server) handleEngine(ctx context.Context, req *wsRequest) wsResponse {
 		return wsResponse{ID: req.ID, OK: true, Data: res}
 	default:
 		return wsResponse{ID: req.ID, OK: false, Error: fmt.Sprintf("不支持的操作：%s", req.Action)}
+	}
+}
+
+func (s *Server) handleLuaTask(clientID uint64, req *wsRequest) wsResponse {
+	if s.luaMgr == nil {
+		return wsResponse{ID: req.ID, OK: false, Error: "lua 任务管理器未初始化"}
+	}
+	switch req.Action {
+	case "lua_task_list":
+		queries, err := app.ListSavedQueries(app.LuaEngineKey)
+		if err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		ids := make([]int64, len(queries))
+		for i, q := range queries {
+			ids[i] = q.ID
+		}
+		summaries := s.luaMgr.ListSummaries(ids)
+		type item struct {
+			app.SavedQuery
+			Task LuaTaskSummary `json:"task"`
+		}
+		out := make([]item, len(queries))
+		for i, q := range queries {
+			out[i] = item{SavedQuery: q, Task: summaries[q.ID]}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{
+			"scripts":          out,
+			"max_print_lines":  MaxLuaPrintLines,
+			"stop_timeout_sec": int(s.luaMgr.stopTimeout.Seconds()),
+		}}
+
+	case "lua_task_start":
+		var p struct {
+			QueryID int64 `json:"query_id"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil || p.QueryID <= 0 {
+			return wsResponse{ID: req.ID, OK: false, Error: "缺少脚本 ID"}
+		}
+		if err := s.luaMgr.Start(p.QueryID); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
+
+	case "lua_task_stop":
+		var p struct {
+			QueryID int64 `json:"query_id"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil || p.QueryID <= 0 {
+			return wsResponse{ID: req.ID, OK: false, Error: "缺少脚本 ID"}
+		}
+		if err := s.luaMgr.Stop(p.QueryID); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
+
+	case "lua_task_subscribe":
+		var p struct {
+			QueryID int64  `json:"query_id"`
+			Channel string `json:"channel"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil || p.QueryID <= 0 {
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
+		}
+		data, err := s.luaMgr.Subscribe(clientID, p.QueryID, p.Channel)
+		if err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: data}
+
+	case "lua_task_unsubscribe":
+		var p struct {
+			QueryID int64  `json:"query_id"`
+			Channel string `json:"channel"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil || p.QueryID <= 0 {
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
+		}
+		s.luaMgr.Unsubscribe(clientID, p.QueryID, p.Channel)
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
+
+	case "lua_task_clear_print":
+		var p struct {
+			QueryID int64 `json:"query_id"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil || p.QueryID <= 0 {
+			return wsResponse{ID: req.ID, OK: false, Error: "缺少脚本 ID"}
+		}
+		if err := s.luaMgr.ClearPrint(p.QueryID); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
+
+	case "lua_task_clear_report":
+		var p struct {
+			QueryID int64 `json:"query_id"`
+		}
+		if err := json.Unmarshal(req.Payload, &p); err != nil || p.QueryID <= 0 {
+			return wsResponse{ID: req.ID, OK: false, Error: "缺少脚本 ID"}
+		}
+		if err := s.luaMgr.ClearReport(p.QueryID); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: map[string]any{"ok": true}}
+
+	default:
+		return wsResponse{ID: req.ID, OK: false, Error: "不支持的操作"}
 	}
 }

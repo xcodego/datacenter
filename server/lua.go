@@ -14,8 +14,26 @@ import (
 	lua "github.com/yuin/gopher-lua"
 )
 
+func validateLuaSyntax(code string) error {
+	L := lua.NewState(lua.Options{SkipOpenLibs: true})
+	defer L.Close()
+	_, err := L.LoadString(code)
+	return err
+}
+
 func runLuaScript(
 	ctx context.Context,
+	reg *engine.Registry,
+	code string,
+	onPrint func(string),
+	onReport func(any),
+) error {
+	return runLuaTaskScript(ctx, nil, reg, code, onPrint, onReport)
+}
+
+func runLuaTaskScript(
+	ctx context.Context,
+	stopCh <-chan struct{},
 	reg *engine.Registry,
 	code string,
 	onPrint func(string),
@@ -82,21 +100,60 @@ func runLuaScript(
 		return 0
 	}))
 
-	// 注入 sleep(ms) -> 支持 ctx 取消
+	// 注入 running() -> 优雅停止检查：正常运行为 true，点击停止后变为 false
+	isStopped := func() bool {
+		if ctx.Err() != nil {
+			return true
+		}
+		if stopCh == nil {
+			return false
+		}
+		select {
+		case <-stopCh:
+			return true
+		default:
+			return false
+		}
+	}
+	L.SetGlobal("running", L.NewFunction(func(L *lua.LState) int {
+		L.Push(lua.LBool(!isStopped()))
+		return 1
+	}))
+
+	// 注入 sleep(ms) -> 支持优雅停止唤醒（仅唤醒一次，避免 while true 退化为 0ms 死循环）与 ctx 强停取消
+	stopWoken := false
 	L.SetGlobal("sleep", L.NewFunction(func(L *lua.LState) int {
 		ms := L.CheckNumber(1)
 		if ms <= 0 {
 			return 0
 		}
+		if isStopped() && !stopWoken {
+			stopWoken = true
+			return 0
+		}
 		timer := time.NewTimer(time.Duration(float64(ms)) * time.Millisecond)
 		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			L.RaiseError("已取消")
-		case <-timer.C:
+		if stopCh != nil && !stopWoken {
+			select {
+			case <-ctx.Done():
+				L.RaiseError("已取消")
+			case <-stopCh:
+				// 收到优雅停止信号，唤醒一次正常返回，让脚本通过 running() 自行收尾
+				stopWoken = true
+			case <-timer.C:
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				L.RaiseError("已取消")
+			case <-timer.C:
+			}
 		}
 		return 0
 	}))
+
+	// 注入定时器模块 timer (after / every / cron)
+	openTimerLib(L, ctx, stopCh, isStopped)
 
 	// 注入高效 json 模块（基于 goccy/go-json）
 	openJSONLib(L)

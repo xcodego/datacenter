@@ -1,81 +1,112 @@
 <template>
   <div class="page-card lua-page">
     <div class="lua-layout">
-      <!-- 左侧导航：仅 queries -->
+      <!-- 左侧导航：scripts -->
       <div class="lua-nav">
         <div class="nav-header">
           <span class="nav-header-title">导航</span>
           <div style="display: flex; align-items: center; gap: 6px">
             <el-button link type="info" @click="helpVisible = true">帮助</el-button>
-            <el-button link type="primary" :loading="navLoading" @click="loadQueries">刷新</el-button>
+            <el-button link type="primary" :loading="navLoading" @click="loadScripts">刷新</el-button>
           </div>
         </div>
 
         <div class="tree-node">
-          <div class="tree-node-label" @click="queriesExpanded = !queriesExpanded">
+          <div class="tree-node-label" @click="scriptsExpanded = !scriptsExpanded">
             <el-icon class="tree-caret">
-              <Plus v-if="!queriesExpanded" />
+              <Plus v-if="!scriptsExpanded" />
               <Minus v-else />
             </el-icon>
-            <span>queries</span>
-            <span class="tree-count">({{ queries.length }})</span>
+            <span>scripts</span>
+            <span class="tree-count">({{ scripts.length }})</span>
           </div>
 
-          <div v-show="queriesExpanded" class="tree-children">
+          <div v-show="scriptsExpanded" class="tree-children">
             <el-input
               v-model="keyword"
               clearable
               size="small"
-              placeholder="搜索 query"
+              placeholder="搜索 script"
               style="margin-bottom: 8px"
             />
             <div style="display: flex; gap: 6px; margin-bottom: 8px">
-              <el-button type="primary" size="small" style="flex: 1" @click="startNewQuery">
-                新增 query
+              <el-button type="primary" size="small" style="flex: 1" @click="startNewScript">
+                新增 script
               </el-button>
             </div>
 
             <div class="nav-list">
               <div
-                v-for="q in filteredQueries"
-                :key="q.id"
+                v-for="s in filteredScripts"
+                :key="s.id"
                 class="nav-item"
-                :class="{ active: currentId === q.id }"
-                @click="selectQuery(q)"
+                :class="{ active: currentId === s.id }"
+                @click="selectScript(s)"
               >
-                <span class="nav-item-name" :title="q.name">{{ q.name }}</span>
+                <span class="nav-item-name" :title="s.name">{{ s.name }}</span>
+                <span v-if="s.task.status === 'running'" class="nav-status-badge is-running">running</span>
+                <span v-else-if="s.task.status === 'stopping'" class="nav-status-badge is-stopping">stopping</span>
+                <span v-else-if="s.task.status === 'error'" class="nav-status-badge is-error">error</span>
               </div>
-              <div v-if="!filteredQueries.length" class="nav-empty">
-                {{ keyword.trim() ? '无匹配 query' : '暂无 query，请点击「新增 query」' }}
+              <div v-if="!filteredScripts.length" class="nav-empty">
+                {{ keyword.trim() ? '无匹配 script' : '暂无 script，请点击「新增 script」' }}
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- 右侧工作区：未选中脚本时为空白页面 -->
+      <!-- 右侧工作区 -->
       <div class="lua-main">
-        <template v-if="currentId !== null">
+        <template v-if="currentScript">
           <div class="lua-toolbar">
-            <span class="current-query-name" :title="queryName">
-              {{ queryName }}
+            <span class="current-query-name" :title="currentScript.name">
+              {{ currentScript.name }}
             </span>
+
+            <el-tag :type="statusTagType" size="small">
+              {{ currentStatus }}
+            </el-tag>
+
+            <el-divider direction="vertical" />
+
+            <!-- 运行状态控制：开始 / 停止 -->
+            <el-button
+              v-if="!isActive"
+              size="small"
+              type="success"
+              :loading="starting"
+              @click="startTask"
+            >
+              开始
+            </el-button>
+            <el-button
+              v-else
+              size="small"
+              type="danger"
+              :loading="stopping || currentStatus === 'stopping'"
+              @click="stopTask"
+            >
+              {{ currentStatus === 'stopping' ? '停止中...' : '停止' }}
+            </el-button>
+
+            <el-divider direction="vertical" />
 
             <el-button
               size="small"
               type="primary"
               plain
-              :disabled="running"
+              :disabled="isActive"
               :loading="saving"
-              @click="saveQuery()"
+              @click="saveScript"
             >
               保存
             </el-button>
             <el-button
               size="small"
               plain
-              :disabled="running || saving"
-              @click="formatAndSave"
+              :disabled="isActive || saving"
+              @click="formatCode"
             >
               格式化
             </el-button>
@@ -83,35 +114,12 @@
               size="small"
               type="danger"
               plain
-              :disabled="running"
+              :disabled="isActive"
               :loading="deleting"
-              @click="deleteQuery"
+              @click="deleteScript"
             >
               删除
             </el-button>
-
-            <el-divider direction="vertical" />
-
-            <el-button
-              v-if="!running"
-              size="small"
-              type="success"
-              @click="runScript"
-            >
-              执行 (⌘/Ctrl+Enter)
-            </el-button>
-            <el-button
-              v-else
-              size="small"
-              type="danger"
-              @click="cancelScript"
-            >
-              取消执行
-            </el-button>
-
-            <el-tag v-if="statusText" :type="statusTagType" size="small">
-              {{ statusText }}
-            </el-tag>
 
             <div style="flex: 1" />
 
@@ -121,51 +129,70 @@
             </el-button>
           </div>
 
-          <!-- 上半区：Lua CodeMirror 编辑器（执行期间不可编辑） -->
-          <div class="lua-editor-wrap" :class="{ 'is-disabled': running }">
+          <div v-if="currentScript.task.last_error" class="exec-error-bar">
+            最近异常：{{ currentScript.task.last_error }}
+          </div>
+
+          <!-- 编辑器：运行中/停止中严格只读，停止后可编辑 -->
+          <div class="lua-editor-wrap" :class="{ 'is-readonly': isActive }">
+            <div v-if="isActive" class="readonly-banner">
+              任务运行中，代码只读（请先点击「停止」后再编辑）
+            </div>
             <Codemirror
               v-model="code"
-              placeholder="-- 在此编写 Lua 脚本，使用 print(...) 输出日志，使用 report(val) 输出结构化结果"
+              placeholder="-- 在此编写 Lua 脚本，使用 while running() do ... sleep(5000) end 长期运行"
               :style="{ height: '100%', width: '100%' }"
               :autofocus="false"
-              :disabled="running"
+              :disabled="isActive"
               :indent-with-tab="true"
               :tab-size="2"
               :extensions="editorExtensions"
             />
           </div>
 
-          <!-- 下半区：左右分栏输出 -->
-          <div class="lua-output-split">
-            <!-- 左：print 标准输出 -->
-            <div class="output-pane">
-              <div class="output-header">
+          <!-- 下半区：默认收起、可独立展开的 print 与 report 面板 -->
+          <div class="lua-output-panels" :class="{ 'has-expanded': printExpanded || reportExpanded }">
+            <!-- print 折叠面板 -->
+            <div class="output-pane" :class="{ 'is-collapsed': !printExpanded }">
+              <div class="output-header is-clickable" @click="togglePrint">
                 <span class="output-title">
+                  <el-icon class="pane-caret">
+                    <ArrowDown v-if="printExpanded" />
+                    <ArrowRight v-else />
+                  </el-icon>
                   print 输出
                   <span class="output-sub">
-                    ({{ printLines.length }} 行{{ printTruncated ? `，仅保留最新 ${MAX_PRINT_LINES} 行` : '' }})
+                    ({{ displayedPrintCount }} / {{ maxPrintLines }} 行)
                   </span>
                 </span>
-                <el-button link size="small" @click="clearPrint">清空</el-button>
+                <div class="output-actions" @click.stop>
+                  <el-button link size="small" @click="clearPrint">清空</el-button>
+                </div>
               </div>
-              <div v-if="execError" class="exec-error-bar">
-                {{ execError }}
-              </div>
-              <div ref="printScrollRef" class="print-body">
-                <div v-if="!printLines.length && !execError" class="output-empty">
+              <div v-if="printExpanded" ref="printScrollRef" class="print-body">
+                <div v-if="!printLines.length" class="output-empty">
                   暂无 print 输出
                 </div>
                 <pre v-else class="print-pre">{{ printLines.join('\n') }}</pre>
               </div>
             </div>
 
-            <!-- 右：report 覆盖式结构化输出 -->
-            <div class="output-pane">
-              <div class="output-header">
-                <span class="output-title">report 输出</span>
-                <div class="output-actions">
+            <!-- report 折叠面板 -->
+            <div class="output-pane" :class="{ 'is-collapsed': !reportExpanded }">
+              <div class="output-header is-clickable" @click="toggleReport">
+                <span class="output-title">
+                  <el-icon class="pane-caret">
+                    <ArrowDown v-if="reportExpanded" />
+                    <ArrowRight v-else />
+                  </el-icon>
+                  report 输出
+                  <span class="output-sub">
+                    ({{ currentScript.task.has_report || hasReport ? '有结果' : '无' }})
+                  </span>
+                </span>
+                <div class="output-actions" @click.stop>
                   <el-radio-group
-                    v-if="reportTableData"
+                    v-if="reportExpanded && reportTableData"
                     v-model="reportViewMode"
                     size="small"
                     style="margin-right: 8px"
@@ -176,7 +203,7 @@
                   <el-button link size="small" @click="clearReport">清空</el-button>
                 </div>
               </div>
-              <div class="report-body">
+              <div v-if="reportExpanded" class="report-body">
                 <div v-if="!hasReport" class="output-empty">
                   暂无 report 输出（调用 report(val) 将覆盖展示在此处）
                 </div>
@@ -236,55 +263,93 @@ import LuaHelpDrawer from './LuaHelpDrawer.vue'
 
 const LUA_ENGINE_KEY = '__lua__'
 
-type SavedQuery = {
+const DEFAULT_SCRIPT_TEMPLATE = `-- 长期运行 Lua 任务模板
+-- running() 在任务运行中返回 true，点击「停止」后变为 false
+-- sleep(ms) 在收到停止信号时会立即唤醒返回，方便安全收尾
+local round = 0
+while running() do
+  round = round + 1
+  print("第", round, "轮", os.date("%Y-%m-%d %H:%M:%S"))
+  report({ round = round, updated_at = os.date("%H:%M:%S") })
+  sleep(5000)
+end
+print("任务已优雅退出")
+`
+
+type LuaTaskSummary = {
+  query_id: number
+  status: 'stopped' | 'running' | 'stopping' | 'error'
+  last_error: string
+  print_count: number
+  has_report: boolean
+  started_at: string
+}
+
+type ScriptItem = {
   id: number
   engine: string
   name: string
   sql: string
   updated_at: string
+  task: LuaTaskSummary
 }
 
-const queries = ref<SavedQuery[]>([])
+const scripts = ref<ScriptItem[]>([])
 const navLoading = ref(false)
-const queriesExpanded = ref(true)
+const scriptsExpanded = ref(true)
 const keyword = ref('')
+const maxPrintLines = ref(10000)
 
 const currentId = ref<number | null>(null)
-const queryName = ref('')
-const code = ref(`-- 示例：print 输出到左侧，report 覆盖输出到右侧
-local list = engine.list()
-print("已配置引擎数:", #list)
-report(list)
-`)
+const code = ref('')
 
+const starting = ref(false)
+const stopping = ref(false)
 const saving = ref(false)
 const deleting = ref(false)
-const running = ref(false)
-const statusText = ref('')
-const statusTagType = ref<'info' | 'success' | 'warning' | 'danger'>('info')
-const execError = ref('')
+const helpVisible = ref(false)
 
-const MAX_PRINT_LINES = 5000
+// 折叠面板状态（默认收起）
+const printExpanded = ref(false)
+const reportExpanded = ref(false)
+
 const printLines = ref<string[]>([])
-const printTruncated = ref(false)
 const printScrollRef = ref<HTMLElement | null>(null)
-let pendingPrintLines: string[] = []
-let printFlushRaf: number | null = null
 
 const hasReport = ref(false)
 const reportValue = ref<any>(null)
 const reportViewMode = ref<'table' | 'json'>('table')
 
-const helpVisible = ref(false)
+const currentScript = computed(() => {
+  if (currentId.value === null) return null
+  return scripts.value.find((s) => s.id === currentId.value) ?? null
+})
 
-let abortCtrl: AbortController | null = null
-let activeExec = false
-let offEvent: (() => void) | null = null
+const currentStatus = computed(() => currentScript.value?.task.status ?? 'stopped')
+const isActive = computed(() => currentStatus.value === 'running' || currentStatus.value === 'stopping')
 
-const filteredQueries = computed(() => {
+const statusTagType = computed(() => {
+  switch (currentStatus.value) {
+    case 'running':
+      return 'success'
+    case 'stopping':
+      return 'warning'
+    case 'error':
+      return 'danger'
+    default:
+      return 'info'
+  }
+})
+
+const displayedPrintCount = computed(() => {
+  if (printExpanded.value) return printLines.value.length
+  return currentScript.value?.task.print_count ?? 0
+})
+
+const filteredScripts = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  if (!kw) return queries.value
-  return queries.value.filter((q) => q.name.toLowerCase().includes(kw))
+  if (!kw) return scripts.value
+  return scripts.value.filter((s) => s.name.toLowerCase().includes(kw))
 })
 
 const editorExtensions = [
@@ -293,16 +358,11 @@ const editorExtensions = [
   Prec.highest(
     keymap.of([
       {
-        key: 'Mod-Enter',
+        key: 'Mod-s',
         run: () => {
-          runScript()
-          return true
-        },
-      },
-      {
-        key: 'Shift-Alt-f',
-        run: () => {
-          formatAndSave()
+          if (currentScript.value && !isActive.value) {
+            saveScript()
+          }
           return true
         },
       },
@@ -310,72 +370,297 @@ const editorExtensions = [
   ),
 ]
 
-// 判断 reportValue 是否可结构化渲染为表格
-const reportTableData = computed<{ columns: string[]; rows: Record<string, any>[] } | null>(() => {
-  if (!hasReport.value || reportValue.value == null) return null
-  const val = reportValue.value
-
-  // 1) engine.query SQL 风格：{ columns: [...], rows: [[...], ...] }
-  if (
-    typeof val === 'object' &&
-    !Array.isArray(val) &&
-    Array.isArray(val.columns) &&
-    val.columns.length > 0 &&
-    Array.isArray(val.rows)
-  ) {
-    const cols: string[] = val.columns.map((c: any) => String(c))
-    const rows = val.rows.map((r: any) => {
-      const obj: Record<string, any> = {}
-      if (Array.isArray(r)) {
-        cols.forEach((c, idx) => {
-          obj[c] = r[idx]
-        })
-      }
-      return obj
-    })
-    return { columns: cols, rows }
-  }
-
-  // 2) engine.query 文档风格：{ docs: [ {...}, ... ] }
-  if (
-    typeof val === 'object' &&
-    !Array.isArray(val) &&
-    Array.isArray(val.docs) &&
-    val.docs.length > 0 &&
-    val.docs.every((d: any) => d && typeof d === 'object' && !Array.isArray(d))
-  ) {
-    return buildTableFromObjects(val.docs)
-  }
-
-  // 3) 普通对象数组：[ {...}, ... ]
-  if (
-    Array.isArray(val) &&
-    val.length > 0 &&
-    val.every((item: any) => item && typeof item === 'object' && !Array.isArray(item))
-  ) {
-    return buildTableFromObjects(val)
-  }
-
-  return null
-})
-
-function buildTableFromObjects(arr: Record<string, any>[]) {
-  const colSet = new Set<string>()
-  for (const item of arr) {
-    for (const k of Object.keys(item)) colSet.add(k)
-  }
-  const columns = Array.from(colSet)
-  if (!columns.length) return null
-  return { columns, rows: arr }
+function scrollPrintToBottom() {
+  nextTick(() => {
+    const el = printScrollRef.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
 }
 
+async function unsubscribeAll(qid: number | null) {
+  if (qid === null) return
+  if (printExpanded.value) {
+    printExpanded.value = false
+    printLines.value = []
+    ws.request('lua_task_unsubscribe', { payload: { query_id: qid, channel: 'print' } }).catch(() => {})
+  }
+  if (reportExpanded.value) {
+    reportExpanded.value = false
+    hasReport.value = false
+    reportValue.value = null
+    ws.request('lua_task_unsubscribe', { payload: { query_id: qid, channel: 'report' } }).catch(() => {})
+  }
+}
+
+async function loadScripts() {
+  navLoading.value = true
+  try {
+    const res = await ws.request('lua_task_list')
+    const list: ScriptItem[] = Array.isArray(res?.scripts) ? res.scripts : []
+    scripts.value = list
+    if (res?.max_print_lines) maxPrintLines.value = Number(res.max_print_lines)
+    if (currentId.value !== null) {
+      const found = list.find((s) => s.id === currentId.value)
+      if (!found) {
+        await unsubscribeAll(currentId.value)
+        currentId.value = null
+      }
+    }
+  } catch (e: any) {
+    ElMessage.error(e?.message || '加载 script 列表失败')
+  } finally {
+    navLoading.value = false
+  }
+}
+
+async function selectScript(s: ScriptItem) {
+  if (currentId.value === s.id) return
+  await unsubscribeAll(currentId.value)
+  currentId.value = s.id
+  code.value = s.sql
+  printLines.value = []
+  hasReport.value = false
+  reportValue.value = null
+}
+
+async function startNewScript() {
+  try {
+    const { value } = await ElMessageBox.prompt('请输入新 script 名称', '新增 script', {
+      confirmButtonText: '创建',
+      cancelButtonText: '取消',
+      inputPlaceholder: '例如：订单巡检任务',
+      inputValidator: (v) => (v && v.trim() ? true : '名称不能为空'),
+    })
+    const name = value.trim()
+    const created = await ws.request('saved_query_create', {
+      engine: LUA_ENGINE_KEY,
+      payload: { engine: LUA_ENGINE_KEY, name, sql: DEFAULT_SCRIPT_TEMPLATE },
+    })
+    await loadScripts()
+    const target = scripts.value.find((s) => s.id === created.id)
+    if (target) {
+      await selectScript(target)
+    }
+    ElMessage.success('已创建')
+  } catch (e: any) {
+    if (e === 'cancel' || e === 'close') return
+    ElMessage.error(e?.message || '创建失败')
+  }
+}
+
+async function saveScript(silent = false): Promise<boolean> {
+  if (!currentScript.value || isActive.value) return false
+  saving.value = true
+  try {
+    const updated = await ws.request('saved_query_update', {
+      engine: LUA_ENGINE_KEY,
+      payload: {
+        id: currentScript.value.id,
+        engine: LUA_ENGINE_KEY,
+        name: currentScript.value.name,
+        sql: code.value,
+      },
+    })
+    currentScript.value.sql = updated.sql
+    currentScript.value.updated_at = updated.updated_at
+    if (!silent) ElMessage.success('已保存')
+    return true
+  } catch (e: any) {
+    ElMessage.error(e?.message || '保存失败')
+    return false
+  } finally {
+    saving.value = false
+  }
+}
+
+function formatCode() {
+  if (isActive.value) return
+  code.value = formatLua(code.value)
+}
+
+async function startTask() {
+  if (!currentScript.value) return
+  if (code.value !== currentScript.value.sql) {
+    const ok = await saveScript(true)
+    if (!ok) return
+  }
+  starting.value = true
+  try {
+    await ws.request('lua_task_start', {
+      payload: { query_id: currentScript.value.id },
+    })
+    printLines.value = []
+    hasReport.value = false
+    reportValue.value = null
+    ElMessage.success('任务已启动')
+  } catch (e: any) {
+    ElMessage.error(e?.message || '启动失败')
+  } finally {
+    starting.value = false
+  }
+}
+
+async function stopTask() {
+  if (!currentScript.value) return
+  stopping.value = true
+  try {
+    await ws.request('lua_task_stop', {
+      payload: { query_id: currentScript.value.id },
+    })
+    ElMessage.success('任务已停止')
+  } catch (e: any) {
+    ElMessage.error(e?.message || '停止失败')
+  } finally {
+    stopping.value = false
+  }
+}
+
+async function deleteScript() {
+  if (!currentScript.value || isActive.value) return
+  try {
+    await ElMessageBox.confirm(`确认删除 script「${currentScript.value.name}」及其日志与结果吗？`, '删除确认', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  deleting.value = true
+  try {
+    const id = currentScript.value.id
+    await unsubscribeAll(id)
+    await ws.request('saved_query_delete', {
+      engine: LUA_ENGINE_KEY,
+      payload: { id, engine: LUA_ENGINE_KEY },
+    })
+    currentId.value = null
+    await loadScripts()
+    ElMessage.success('已删除')
+  } catch (e: any) {
+    ElMessage.error(e?.message || '删除失败')
+  } finally {
+    deleting.value = false
+  }
+}
+
+async function togglePrint() {
+  if (!currentScript.value) return
+  const qid = currentScript.value.id
+  if (printExpanded.value) {
+    printExpanded.value = false
+    printLines.value = []
+    ws.request('lua_task_unsubscribe', { payload: { query_id: qid, channel: 'print' } }).catch(() => {})
+    return
+  }
+  printExpanded.value = true
+  try {
+    const res = await ws.request('lua_task_subscribe', {
+      payload: { query_id: qid, channel: 'print' },
+    })
+    if (currentId.value === qid && printExpanded.value) {
+      printLines.value = Array.isArray(res?.lines) ? res.lines : []
+      scrollPrintToBottom()
+    }
+  } catch (e: any) {
+    printExpanded.value = false
+    ElMessage.error(e?.message || '订阅 print 失败')
+  }
+}
+
+async function toggleReport() {
+  if (!currentScript.value) return
+  const qid = currentScript.value.id
+  if (reportExpanded.value) {
+    reportExpanded.value = false
+    hasReport.value = false
+    reportValue.value = null
+    ws.request('lua_task_unsubscribe', { payload: { query_id: qid, channel: 'report' } }).catch(() => {})
+    return
+  }
+  reportExpanded.value = true
+  try {
+    const res = await ws.request('lua_task_subscribe', {
+      payload: { query_id: qid, channel: 'report' },
+    })
+    if (currentId.value === qid && reportExpanded.value) {
+      hasReport.value = Boolean(res?.has_report)
+      reportValue.value = res?.value ?? null
+    }
+  } catch (e: any) {
+    reportExpanded.value = false
+    ElMessage.error(e?.message || '订阅 report 失败')
+  }
+}
+
+async function clearPrint() {
+  if (!currentScript.value) return
+  try {
+    await ws.request('lua_task_clear_print', {
+      payload: { query_id: currentScript.value.id },
+    })
+    printLines.value = []
+  } catch (e: any) {
+    ElMessage.error(e?.message || '清空 print 失败')
+  }
+}
+
+async function clearReport() {
+  if (!currentScript.value) return
+  try {
+    await ws.request('lua_task_clear_report', {
+      payload: { query_id: currentScript.value.id },
+    })
+    hasReport.value = false
+    reportValue.value = null
+  } catch (e: any) {
+    ElMessage.error(e?.message || '清空 report 失败')
+  }
+}
+
+// Report 渲染辅助
 const isReportScalar = computed(() => {
   if (!hasReport.value) return false
   const v = reportValue.value
   return v === null || typeof v !== 'object'
 })
 
+const reportTableData = computed<{ columns: string[]; rows: Record<string, any>[] } | null>(() => {
+  if (!hasReport.value || !reportValue.value || typeof reportValue.value !== 'object') return null
+  const v = reportValue.value
+  if (Array.isArray(v.columns) && Array.isArray(v.rows)) {
+    const cols = v.columns.map(String)
+    const rows = v.rows.map((r: any) => {
+      if (Array.isArray(r)) {
+        const obj: Record<string, any> = {}
+        cols.forEach((c: string, idx: number) => {
+          obj[c] = r[idx]
+        })
+        return obj
+      }
+      return r
+    })
+    return { columns: cols, rows }
+  }
+  if (Array.isArray(v.docs) && v.docs.length && typeof v.docs[0] === 'object') {
+    const colSet = new Set<string>()
+    v.docs.forEach((d: any) => {
+      if (d && typeof d === 'object') Object.keys(d).forEach((k) => colSet.add(k))
+    })
+    return { columns: Array.from(colSet), rows: v.docs }
+  }
+  if (Array.isArray(v) && v.length && typeof v[0] === 'object' && !Array.isArray(v[0])) {
+    const colSet = new Set<string>()
+    v.forEach((d: any) => {
+      if (d && typeof d === 'object') Object.keys(d).forEach((k) => colSet.add(k))
+    })
+    return { columns: Array.from(colSet), rows: v }
+  }
+  return null
+})
+
 const formattedReportJson = computed(() => {
+  if (!hasReport.value) return ''
   try {
     return JSON.stringify(reportValue.value, null, 2)
   } catch {
@@ -401,259 +686,85 @@ function formatScalar(v: any): string {
   return String(v)
 }
 
-function clearPrint() {
-  pendingPrintLines = []
-  if (printFlushRaf !== null) {
-    cancelAnimationFrame(printFlushRaf)
-    printFlushRaf = null
-  }
-  printLines.value = []
-  printTruncated.value = false
-  execError.value = ''
-}
-
-function clearReport() {
-  hasReport.value = false
-  reportValue.value = null
-}
-
-async function loadQueries() {
-  navLoading.value = true
-  try {
-    const res = await ws.request('saved_query_list', { engine: LUA_ENGINE_KEY })
-    queries.value = Array.isArray(res?.queries) ? res.queries : []
-    if (currentId.value !== null) {
-      const still = queries.value.find((q) => q.id === currentId.value)
-      if (!still) {
-        currentId.value = null
-        queryName.value = ''
-        code.value = ''
-      }
-    }
-  } catch (e: any) {
-    ElMessage.error(e?.message || '加载 Lua 脚本列表失败')
-  } finally {
-    navLoading.value = false
-  }
-}
-
-async function startNewQuery() {
-  let name = ''
-  try {
-    const { value } = await ElMessageBox.prompt('请输入新 Lua 脚本名称（创建后不可修改）', '新增 query', {
-      confirmButtonText: '确认新建',
-      cancelButtonText: '取消',
-      inputPlaceholder: '例如：check_orders',
-      inputValidator: (v) => {
-        if (!v || !v.trim()) return '请输入脚本名称'
-        return true
-      },
-    })
-    name = value.trim()
-  } catch {
-    return
-  }
-
-  const defaultCode = `-- ${name}
-local list = engine.list()
-print("已配置引擎数:", #list)
-report(list)
-`
-  try {
-    const res = await ws.request('saved_query_create', {
-      engine: LUA_ENGINE_KEY,
-      payload: { name, sql: defaultCode },
-    })
-    const created: SavedQuery | undefined = res?.query
-    await loadQueries()
-    if (created) {
-      selectQuery(created)
-    }
-    ElMessage.success('已新建')
-  } catch (e: any) {
-    ElMessage.error(e?.message || '新建失败')
-  }
-}
-
-function selectQuery(q: SavedQuery) {
-  currentId.value = q.id
-  queryName.value = q.name
-  code.value = q.sql
-  execError.value = ''
-  statusText.value = ''
-}
-
-async function saveQuery(successMsg = '已保存') {
-  if (currentId.value === null) {
-    ElMessage.warning('请先新建或选择一个脚本')
-    return
-  }
-  saving.value = true
-  try {
-    await ws.request('saved_query_update', {
-      engine: LUA_ENGINE_KEY,
-      payload: { id: currentId.value, name: queryName.value, sql: code.value },
-    })
-    await loadQueries()
-    ElMessage.success(successMsg)
-  } catch (e: any) {
-    ElMessage.error(e?.message || '保存失败')
-  } finally {
-    saving.value = false
-  }
-}
-
-async function formatAndSave() {
-  if (running.value || saving.value || currentId.value === null) return
-  code.value = formatLua(code.value)
-  await saveQuery('已格式化并保存')
-}
-
-async function deleteQuery() {
-  if (currentId.value === null) return
-  try {
-    await ElMessageBox.confirm(`确认删除脚本「${queryName.value}」吗？`, '删除确认', {
-      type: 'warning',
-    })
-  } catch {
-    return
-  }
-  deleting.value = true
-  try {
-    await ws.request('saved_query_delete', {
-      engine: LUA_ENGINE_KEY,
-      payload: { id: currentId.value },
-    })
-    ElMessage.success('已删除')
-    currentId.value = null
-    queryName.value = ''
-    code.value = ''
-    clearPrint()
-    clearReport()
-    statusText.value = ''
-    await loadQueries()
-  } catch (e: any) {
-    ElMessage.error(e?.message || '删除失败')
-  } finally {
-    deleting.value = false
-  }
-}
-
-async function runScript() {
-  if (running.value || currentId.value === null) return
-
-  // 执行前自动保存，哪怕脚本后续报错也已落库
-  try {
-    await ws.request('saved_query_update', {
-      engine: LUA_ENGINE_KEY,
-      payload: { id: currentId.value, name: queryName.value, sql: code.value },
-    })
-    const target = queries.value.find((q) => q.id === currentId.value)
-    if (target) target.sql = code.value
-  } catch (e: any) {
-    ElMessage.error(e?.message || '自动保存失败')
-  }
-
-  if (!code.value.trim()) {
-    ElMessage.warning('请先编写 Lua 脚本')
-    return
-  }
-  clearPrint()
-  clearReport()
-  running.value = true
-  activeExec = true
-  statusText.value = '运行中…'
-  statusTagType.value = 'info'
-
-  abortCtrl = new AbortController()
-  try {
-    const res = await ws.request(
-      'lua_exec',
-      { payload: { code: code.value } },
-      { signal: abortCtrl.signal },
-    )
-    const ms = res?.elapsed_ms ?? 0
-    statusText.value = `已完成 (${ms} ms)`
-    statusTagType.value = 'success'
-  } catch (e: any) {
-    const msg = e?.message || '执行失败'
-    if (msg === '已取消' || msg.includes('已取消')) {
-      statusText.value = '已取消'
-      statusTagType.value = 'warning'
-    } else {
-      statusText.value = '执行失败'
-      statusTagType.value = 'danger'
-      execError.value = msg
-    }
-  } finally {
-    running.value = false
-    activeExec = false
-    abortCtrl = null
-  }
-}
-
-function cancelScript() {
-  activeExec = false
-  pendingPrintLines = []
-  if (printFlushRaf !== null) {
-    cancelAnimationFrame(printFlushRaf)
-    printFlushRaf = null
-  }
-  statusText.value = '正在取消…'
-  statusTagType.value = 'warning'
-  if (abortCtrl) {
-    abortCtrl.abort()
-  }
-}
-
-function flushPendingPrints() {
-  printFlushRaf = null
-  if (!pendingPrintLines.length) return
-  const merged = printLines.value.concat(pendingPrintLines)
-  pendingPrintLines = []
-  if (merged.length > MAX_PRINT_LINES) {
-    printLines.value = merged.slice(merged.length - MAX_PRINT_LINES)
-    printTruncated.value = true
-  } else {
-    printLines.value = merged
-  }
-  nextTick(() => {
-    const el = printScrollRef.value
-    if (el) el.scrollTop = el.scrollHeight
-  })
-}
+// 监听服务端推送事件
+let offEvent: (() => void) | null = null
 
 function handleWSEvent(ev: WSEvent) {
-  if (!activeExec) return
-  if (ev.event === 'lua_print') {
-    const text = String(ev.data?.text ?? '')
-    const lines = text.split('\n')
-    pendingPrintLines.push(...lines)
-    if (pendingPrintLines.length > MAX_PRINT_LINES) {
-      pendingPrintLines = pendingPrintLines.slice(pendingPrintLines.length - MAX_PRINT_LINES)
-      printTruncated.value = true
+  if (ev.event === 'lua_task_status' && ev.data) {
+    const sum = ev.data as LuaTaskSummary
+    const item = scripts.value.find((s) => s.id === sum.query_id)
+    if (item) {
+      item.task = { ...item.task, ...sum }
     }
-    if (printFlushRaf === null) {
-      printFlushRaf = requestAnimationFrame(flushPendingPrints)
+    return
+  }
+  if (ev.event === 'lua_task_print' && ev.data) {
+    const qid = Number(ev.data.query_id)
+    if (qid !== currentId.value || !printExpanded.value) return
+    if (ev.data.cleared) {
+      printLines.value = []
+      return
     }
-  } else if (ev.event === 'lua_report') {
-    hasReport.value = true
-    reportValue.value = ev.data?.value ?? null
+    const incoming: string[] = Array.isArray(ev.data.lines) ? ev.data.lines : []
+    if (!incoming.length) return
+    printLines.value.push(...incoming)
+    if (printLines.value.length > maxPrintLines.value) {
+      printLines.value.splice(0, printLines.value.length - maxPrintLines.value)
+    }
+    scrollPrintToBottom()
+    return
+  }
+  if (ev.event === 'lua_task_report' && ev.data) {
+    const qid = Number(ev.data.query_id)
+    if (qid !== currentId.value || !reportExpanded.value) return
+    hasReport.value = Boolean(ev.data.has_report)
+    reportValue.value = ev.data.value ?? null
   }
 }
+
+// 断线重连后服务端会清掉该连接的订阅，这里重新拉取列表状态并恢复已展开面板的订阅
+async function resyncAfterReconnect() {
+  await loadScripts()
+  const qid = currentId.value
+  if (qid === null) return
+  if (printExpanded.value) {
+    try {
+      const res = await ws.request('lua_task_subscribe', { payload: { query_id: qid, channel: 'print' } })
+      if (currentId.value === qid && printExpanded.value) {
+        printLines.value = Array.isArray(res?.lines) ? res.lines : []
+        scrollPrintToBottom()
+      }
+    } catch {
+      /* 连接仍不稳定时忽略，下次重连会再次同步 */
+    }
+  }
+  if (reportExpanded.value) {
+    try {
+      const res = await ws.request('lua_task_subscribe', { payload: { query_id: qid, channel: 'report' } })
+      if (currentId.value === qid && reportExpanded.value) {
+        hasReport.value = Boolean(res?.has_report)
+        reportValue.value = res?.value ?? null
+      }
+    } catch {
+      /* 同上 */
+    }
+  }
+}
+
+let offOpen: (() => void) | null = null
 
 onMounted(() => {
   offEvent = ws.onEvent(handleWSEvent)
-  loadQueries()
+  offOpen = ws.onOpen(() => {
+    resyncAfterReconnect()
+  })
+  loadScripts()
 })
 
 onBeforeUnmount(() => {
-  if (printFlushRaf !== null) {
-    cancelAnimationFrame(printFlushRaf)
-    printFlushRaf = null
-  }
-  if (abortCtrl) abortCtrl.abort()
   if (offEvent) offEvent()
+  if (offOpen) offOpen()
+  unsubscribeAll(currentId.value)
 })
 </script>
 
@@ -678,25 +789,23 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   border: 1px solid #e4e7ed;
   border-radius: 6px;
-  padding: 10px;
+  background: #fff;
   display: flex;
   flex-direction: column;
-  background: #fff;
-  overflow: hidden;
+  padding: 10px;
+  min-height: 0;
 }
 
 .nav-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-bottom: 8px;
-  margin-bottom: 8px;
-  border-bottom: 1px solid #ebeef5;
+  margin-bottom: 10px;
 }
 
 .nav-header-title {
+  font-size: 13px;
   font-weight: 600;
-  font-size: 14px;
   color: #303133;
 }
 
@@ -711,10 +820,10 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  cursor: pointer;
   font-size: 13px;
   font-weight: 600;
   color: #303133;
+  cursor: pointer;
   padding: 4px 2px;
   user-select: none;
 }
@@ -725,9 +834,9 @@ onBeforeUnmount(() => {
 }
 
 .tree-count {
+  font-size: 12px;
   font-weight: 400;
   color: #909399;
-  font-size: 12px;
 }
 
 .tree-children {
@@ -748,13 +857,15 @@ onBeforeUnmount(() => {
 }
 
 .nav-item {
-  padding: 6px 8px;
-  border-radius: 4px;
-  font-size: 13px;
-  color: #606266;
-  cursor: pointer;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  color: #303133;
 }
 
 .nav-item:hover {
@@ -768,9 +879,35 @@ onBeforeUnmount(() => {
 }
 
 .nav-item-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.nav-status-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-weight: 500;
+}
+
+.nav-status-badge.is-running {
+  background: #e1f3d8;
+  color: #67c23a;
+}
+
+.nav-status-badge.is-stopping {
+  background: #faecd8;
+  color: #e6a23c;
+}
+
+.nav-status-badge.is-error {
+  background: #fde2e2;
+  color: #f56c6c;
 }
 
 .nav-empty {
@@ -800,37 +937,46 @@ onBeforeUnmount(() => {
   font-size: 14px;
   font-weight: 600;
   color: #303133;
-  max-width: 240px;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   padding: 0 4px;
 }
 
-.current-query-empty {
-  font-size: 13px;
-  color: #909399;
-  padding: 0 4px;
-}
-
 .lua-editor-wrap {
-  flex: 1.1;
+  flex: 1;
   min-height: 180px;
   border: 1px solid #dcdfe6;
   border-radius: 6px;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
-.lua-editor-wrap.is-disabled {
-  opacity: 0.78;
+.lua-editor-wrap.is-readonly {
+  border-color: #e4e7ed;
 }
 
-.lua-output-split {
-  flex: 1;
+.readonly-banner {
+  background: #f5f7fa;
+  color: #606266;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-bottom: 1px solid #ebeef5;
+  flex-shrink: 0;
+}
+
+.lua-output-panels {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.lua-output-panels.has-expanded {
+  flex: 0.9;
   min-height: 200px;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
 }
 
 .output-pane {
@@ -842,6 +988,11 @@ onBeforeUnmount(() => {
   min-height: 0;
   background: #fff;
   overflow: hidden;
+  flex: 1;
+}
+
+.output-pane.is-collapsed {
+  flex: 0 0 auto;
 }
 
 .output-header {
@@ -854,17 +1005,33 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
+.output-pane.is-collapsed .output-header {
+  border-bottom: none;
+}
+
+.output-header.is-clickable {
+  cursor: pointer;
+  user-select: none;
+}
+
 .output-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 13px;
   font-weight: 600;
   color: #303133;
+}
+
+.pane-caret {
+  font-size: 12px;
+  color: #909399;
 }
 
 .output-sub {
   font-weight: 400;
   color: #909399;
   font-size: 12px;
-  margin-left: 4px;
 }
 
 .output-actions {
@@ -877,14 +1044,15 @@ onBeforeUnmount(() => {
   background: #fef0f0;
   color: #f56c6c;
   font-size: 12px;
-  border-bottom: 1px solid #fde2e2;
+  border-radius: 4px;
+  border: 1px solid #fde2e2;
   white-space: pre-wrap;
   word-break: break-all;
 }
 
 .print-body {
   flex: 1;
-  min-height: 0;
+  min-height: 120px;
   overflow: auto;
   padding: 8px 10px;
   background: #1e1e1e;
@@ -902,7 +1070,7 @@ onBeforeUnmount(() => {
 
 .report-body {
   flex: 1;
-  min-height: 0;
+  min-height: 120px;
   overflow: auto;
   padding: 8px;
 }

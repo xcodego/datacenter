@@ -1,4 +1,34 @@
-# Lua 脚本 `engine.query(name, req)` 参考文档
+# Lua 长期运行任务与 `engine.query(name, req)` 参考文档
+
+## 长期运行任务说明
+
+- **运行中只读保护**：任务处于 `running` 或 `stopping` 状态时，前端编辑器只读，且后端拒绝任何修改该 Lua 脚本代码的请求；需先停止任务后再编辑保存。
+- **优雅停止与超时强停**：
+  - 内置 `running()` 函数在任务运行中返回 `true`，点击「停止」后变为 `false`。
+  - `sleep(ms)` 在收到停止信号时会立刻正常返回（不抛错），方便脚本收尾退出。
+  - 若脚本超过 `config.yaml` 中 `lua_stop_timeout_sec`（默认 `10` 秒）仍未退出，服务端自动强制中止 VM。
+- **定时器模块 `timer`**：
+  - `timer.after(ms, fn)`：延迟 `ms` 毫秒执行一次 `fn()`；等待期间点停止则取消并返回 `false`。
+  - `timer.every(ms, fn [, immediate])`：每隔 `ms` 毫秒执行 `fn(tick)`，`immediate=true` 时先立即执行一次；回调返回 `false` 或点停止时优雅退出。
+  - `timer.cron(expr, fn)`：支持 5 位（`分 时 日 月 周`）或 6 位（`秒 分 时 日 月 周`）cron 表达式，按本地时间定时触发 `fn(tick)`。
+- **输出持久化与按需订阅**：
+  - `print(...)` 持久化保存在服务端，最多保留最新 `10000` 行（超出自动删除最早行）；面板默认收起，展开时拉取历史并实时推送，支持手动清空。
+  - `report(val)` 覆盖保存在服务端；面板默认收起，展开时显示最新结果，支持手动清空。
+
+```lua
+local round = 0
+while running() do
+  round = round + 1
+  print("第", round, "轮", os.date("%Y-%m-%d %H:%M:%S"))
+  report({ round = round, updated_at = os.date("%H:%M:%S") })
+  sleep(5000)
+end
+print("任务已优雅退出")
+```
+
+---
+
+## `engine.query(name, req)` 参考文档
 
 `engine.query(name, req)` 用于向已注册的数据引擎发起查询。
 

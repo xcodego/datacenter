@@ -24,6 +24,7 @@ var distFS embed.FS
 type Server struct {
 	httpServer *http.Server
 	reg        *engine.Registry
+	luaMgr     *LuaManager
 }
 
 // Run 启动 HTTP / CDC / SINK，然后阻塞到 signal ctx 取消；
@@ -31,7 +32,8 @@ type Server struct {
 func Run(ctx context.Context) error {
 	reg := engine.NewRegistry(app.Cfg)
 	mux := http.NewServeMux()
-	s := &Server{reg: reg}
+	luaMgr := NewLuaManager(reg, app.Cfg.LuaStopTimeout())
+	s := &Server{reg: reg, luaMgr: luaMgr}
 
 	mux.HandleFunc("/ws", s.handleWS)
 
@@ -78,6 +80,7 @@ func Run(ctx context.Context) error {
 	cdc.StartRuntime(ctx, reg)
 	sink.StartRuntime(ctx, reg)
 	task.StartRuntime(ctx, reg)
+	s.luaMgr.StartRuntime(ctx)
 
 	<-ctx.Done()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

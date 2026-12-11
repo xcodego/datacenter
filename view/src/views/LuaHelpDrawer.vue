@@ -35,12 +35,63 @@
               <tr><td>已开放</td><td><code>base</code>、<code>table</code>、<code>string</code>、<code>math</code>、<code>coroutine</code></td><td>完整 Lua 5.1 标准库（已移除 <code>dofile</code> / <code>loadfile</code>）</td></tr>
               <tr><td>安全 os</td><td><code>os.time</code>、<code>os.clock</code>、<code>os.date</code>、<code>os.difftime</code></td><td>仅保留时间函数，禁止 <code>os.execute</code> / <code>os.remove</code> / <code>os.getenv</code></td></tr>
               <tr><td>已禁用</td><td><code>io</code>、<code>package</code>、<code>debug</code></td><td>禁止读写本地文件、加载外部模块与调试注入</td></tr>
-              <tr><td>取消机制</td><td>字节码级 <code>ctx</code> 检查</td><td>点击「取消执行」会立即中断循环、<code>sleep</code> 与正在进行的引擎读写</td></tr>
+              <tr><td>优雅停止</td><td><code>running()</code> + 可配置超时强停</td><td>点击「停止」先将 <code>running()</code> 置为 <code>false</code> 并唤醒 <code>sleep</code>；超过 <code>lua_stop_timeout_sec</code>（默认 10 秒）未退出则强制中断</td></tr>
             </tbody>
           </table>
 
+          <h4>长期运行与编辑限制</h4>
+          <p>每个 Lua script 都是服务端长期运行的后台任务，关闭或刷新页面不会中断任务，服务重启后也会自动恢复之前运行中的任务。</p>
+          <ul>
+            <li><strong>运行中只读</strong>：任务处于 <code>running</code> 或 <code>stopping</code> 状态时，编辑器只读且后端禁止修改脚本代码；需先点击「停止」，停止后方可编辑保存（支持 <code>⌘/Ctrl+S</code>）。</li>
+            <li><strong>print / report 折叠面板</strong>：默认收起，输出均持久化保存在服务端（<code>print</code> 最多保留最新 <strong>10,000 行</strong>，超出自动删除最早记录）。仅在展开面板时拉取历史并实时推送，均支持手动清空。</li>
+          </ul>
+
+          <h4>running() 与 sleep(ms)</h4>
+          <p>推荐在循环条件中使用 <code>while running() do ... end</code>：任务正常运行时 <code>running()</code> 返回 <code>true</code>；点击「停止」后立即变为 <code>false</code>，且正在等待的 <code>sleep(ms)</code> 会立即正常返回（不抛错），方便脚本做完收尾后优雅退出。若超过配置的停止超时时间（默认 10 秒）仍未退出，服务端会自动强制中止 VM。</p>
+          <pre class="help-code">local round = 0
+while running() do
+  round = round + 1
+  local ok, res = pcall(engine.query, "mysql", "SELECT NOW() AS ts")
+  if ok then
+    print("第", round, "轮成功:", res.rows[1][1])
+    report({ round = round, db_time = res.rows[1][1], updated_at = os.date("%H:%M:%S") })
+  else
+    print("第", round, "轮失败:", res)
+  end
+  sleep(5000) -- 点击「停止」时会立刻醒来，下一轮判断 running() == false 后退出
+end
+print("任务已优雅退出")</pre>
+
+          <h4>timer 定时器模块</h4>
+          <p>内置 <code>timer</code> 模块支持延迟执行、固定间隔循环以及 Cron 定时任务，所有定时器都会自动响应点击「停止」并优雅退出，回调返回 <code>false</code> 也可主动结束。</p>
+          <table class="help-table">
+            <thead>
+              <tr><th>函数</th><th>参数</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>timer.after(ms, fn)</code></td><td>毫秒数、回调函数</td><td>延迟 <code>ms</code> 毫秒后执行一次 <code>fn()</code>；若等待期间任务停止则取消执行并返回 <code>false</code></td></tr>
+              <tr><td><code>timer.every(ms, fn [, immediate])</code></td><td>间隔毫秒、回调、是否立即执行</td><td>每隔 <code>ms</code> 毫秒执行一次 <code>fn(tick)</code>（<code>tick</code> 从 1 递增）；<code>immediate=true</code> 时先立刻执行一次；回调返回 <code>false</code> 或停止任务时退出</td></tr>
+              <tr><td><code>timer.cron(expr, fn)</code></td><td>5 位或 6 位 Cron 表达式、回调</td><td>按本地时间定时触发 <code>fn(tick)</code>：5 位为 <code>分 时 日 月 周</code>，6 位为 <code>秒 分 时 日 月 周</code>，支持 <code>*</code>、<code>*/n</code>、<code>a-b</code>、<code>a,b</code></td></tr>
+            </tbody>
+          </table>
+          <pre class="help-code">-- 1. 延迟 3 秒执行一次
+timer.after(3000, function()
+  print("3 秒后执行")
+end)
+
+-- 2. 每 5 秒执行一次（第 3 个参数 true 表示启动后先立即执行一次）
+timer.every(5000, function(tick)
+  print("第", tick, "次", os.date("%H:%M:%S"))
+  -- 返回 false 可主动停止定时器
+end, true)
+
+-- 3. Cron 定时：每分钟第 0 秒执行（5 位）或每 10 秒执行（6 位）
+timer.cron("*/10 * * * * *", function(tick)
+  print("cron 触发", tick, os.date("%Y-%m-%d %H:%M:%S"))
+end)</pre>
+
           <h4>print(...)</h4>
-          <p>标准输出。将所有参数用制表符 <code>\t</code> 拼接为一行，<strong>实时流式追加</strong>到下方<strong>左侧</strong>日志面板。其中 <strong>table 会自动转为单行 JSON</strong>（不输出内存地址），循环引用与函数分别显示为 <code>"&lt;循环引用&gt;"</code>、<code>"&lt;function&gt;"</code>。</p>
+          <p>标准输出。将所有参数用制表符 <code>\t</code> 拼接为一行，保存在服务端（最多保留最新 10,000 行），展开 <code>print 输出</code> 面板时实时追加显示。其中 <strong>table 会自动转为单行 JSON</strong>（不输出内存地址），循环引用与函数分别显示为 <code>"&lt;循环引用&gt;"</code>、<code>"&lt;function&gt;"</code>。</p>
           <pre class="help-code">print("任务开始", os.date("%Y-%m-%d %H:%M:%S"))
 print("count =", 42, "ok =", true, "empty =", nil)
 -- table 直接打印即为 JSON
@@ -83,7 +134,98 @@ report({
 end</pre>
         </div>
 
-        <!-- 2. 高效 JSON -->
+        <!-- 2. 定时器模块 -->
+        <div v-else-if="activeId === 'timer'" class="help-section">
+          <h3>定时器模块（timer）</h3>
+          <p class="help-desc">
+            内置 <code>timer</code> 模块用于编写周期巡检、延迟触发和 Cron 定时任务。所有定时器都会自动响应点击「停止」并优雅退出，无需手动写 <code>while running()</code> 循环。
+          </p>
+
+          <h4>API 速查</h4>
+          <table class="help-table">
+            <thead>
+              <tr><th>函数</th><th>参数</th><th>返回值与退出条件</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>timer.after(ms, fn)</code></td>
+                <td><code>ms</code>: 延迟毫秒数；<code>fn()</code>: 回调函数</td>
+                <td>等待 <code>ms</code> 后执行一次并返回 <code>true</code>；等待期间点击「停止」则取消执行并返回 <code>false</code></td>
+              </tr>
+              <tr>
+                <td><code>timer.every(ms, fn [, immediate])</code></td>
+                <td><code>ms</code>: 间隔毫秒（&gt; 0）；<code>fn(tick)</code>: 回调；<code>immediate</code>: 是否先立即执行（默认 <code>false</code>）</td>
+                <td>每轮传入递增序号 <code>tick</code>（从 1 开始）；回调返回 <code>false</code> 或点击「停止」时退出并返回总执行次数</td>
+              </tr>
+              <tr>
+                <td><code>timer.cron(expr, fn)</code></td>
+                <td><code>expr</code>: 5 位或 6 位 Cron 表达式；<code>fn(tick)</code>: 回调</td>
+                <td>按服务器本地时间定时触发；回调返回 <code>false</code> 或点击「停止」时退出并返回总执行次数</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h4>Cron 表达式格式</h4>
+          <p>支持 <strong>5 位</strong>（<code>分 时 日 月 周</code>，默认第 0 秒触发）与 <strong>6 位</strong>（<code>秒 分 时 日 月 周</code>），字段支持 <code>*</code>、<code>*/n</code>、<code>a-b</code>、<code>a-b/n</code>、<code>a,b,c</code>（周 <code>0</code> 和 <code>7</code> 均代表周日）。</p>
+          <table class="help-table">
+            <thead>
+              <tr><th>表达式</th><th>位数</th><th>触发时机</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>*/10 * * * * *</code></td><td>6 位</td><td>每 10 秒触发一次（0, 10, 20, 30, 40, 50 秒）</td></tr>
+              <tr><td><code>0 */5 * * * *</code></td><td>6 位</td><td>每 5 分钟的第 0 秒触发</td></tr>
+              <tr><td><code>* * * * *</code></td><td>5 位</td><td>每分钟第 0 秒触发</td></tr>
+              <tr><td><code>*/5 * * * *</code></td><td>5 位</td><td>每 5 分钟触发一次</td></tr>
+              <tr><td><code>0 9 * * 1-5</code></td><td>5 位</td><td>每周一至周五 09:00 触发</td></tr>
+              <tr><td><code>30 2 1 * *</code></td><td>5 位</td><td>每月 1 日 02:30 触发</td></tr>
+            </tbody>
+          </table>
+
+          <h4>完整示例：延迟 + 周期巡检</h4>
+          <pre class="help-code">-- 启动后先延迟 2 秒再进入周期巡检
+local ok = timer.after(2000, function()
+  print("预热完成，开始巡检")
+end)
+if not ok then
+  print("预热阶段已停止")
+  return
+end
+
+-- 每 5 秒查一次数据库，启动立即执行第 1 次
+local total = timer.every(5000, function(tick)
+  local qok, res = pcall(engine.query, "mysql", "SELECT NOW() AS ts")
+  if qok then
+    print("第", tick, "次:", res.rows[1][1])
+    report({ tick = tick, db_time = res.rows[1][1], updated_at = os.date("%H:%M:%S") })
+  else
+    print("第", tick, "次失败:", res)
+  end
+  -- 如需跑满 100 次自动停止：if tick >= 100 then return false end
+end, true)
+
+print("巡检结束，共执行", total, "次")</pre>
+
+          <h4>完整示例：Cron 定时汇总</h4>
+          <pre class="help-code">-- 每分钟第 0 秒统计一次订单量
+timer.cron("* * * * *", function(tick)
+  local ok, res = pcall(engine.query, "mysql", "SELECT COUNT(*) AS cnt FROM orders")
+  if ok then
+    local cnt = res.rows[1][1]
+    print(os.date("%Y-%m-%d %H:%M:%S"), "订单总数:", cnt)
+    report({ tick = tick, orders = cnt, time = os.date("%H:%M:%S") })
+  else
+    print("查询失败:", res)
+  end
+end)</pre>
+
+          <h4>注意事项</h4>
+          <ul>
+            <li><code>timer.every</code> 和 <code>timer.cron</code> 会阻塞当前脚本直到退出，因此不要在同一脚本里并发调用两个无限循环定时器；建议每个定时任务单独建一个 script。</li>
+            <li>如果回调函数内部抛出未捕获异常，会中止定时器并将任务状态置为 <code>error</code>；建议用 <code>pcall</code> 包裹外部引擎调用。</li>
+          </ul>
+        </div>
+
+        <!-- 3. 高效 JSON -->
         <div v-else-if="activeId === 'json'" class="help-section">
           <h3>高效 JSON 模块（json）</h3>
           <p class="help-desc">底层使用 Go 高性能库 <code>github.com/goccy/go-json</code>，直接与 Lua 值互转。</p>
@@ -524,9 +666,9 @@ print("发送结果:", r.affected, r.message)</pre>
 report(res)</pre>
 
           <h4>Consume（方式 2：按消费组 group_id 消费并自动提交 offset）</h4>
-          <p>传入 <code>group_id</code> 后按 Kafka Consumer Group 消费全部分区并自动提交位点，可配合循环与 <code>sleep</code> 持续消费（点击「取消执行」立即停止）。</p>
+          <p>传入 <code>group_id</code> 后按 Kafka Consumer Group 消费全部分区并自动提交位点，配合 <code>while running()</code> 与 <code>sleep</code> 持续消费（点击「停止」优雅退出）。</p>
           <pre class="help-code">local total = 0
-while true do
+while running() do
   local res = engine.query("kafka", {
     topic = "order_events",
     group_id = "lua_worker_group",
@@ -595,9 +737,9 @@ engine.mutate("rabbitmq", {
 report(res)</pre>
 
           <h4>Consume（方式 2：消费并 ACK，传入 command = "consume" 或 "ack"）</h4>
-          <p>拉取消息并执行 ACK（从队列中移除）；可结合循环与 <code>sleep</code> 持续消费，点击「取消执行」会立即停止。</p>
+          <p>拉取消息并执行 ACK（从队列中移除）；结合 <code>while running()</code> 与 <code>sleep</code> 持续消费，点击「停止」优雅退出。</p>
           <pre class="help-code">local total = 0
-while true do
+while running() do
   local res = engine.query("rabbitmq", {
     queue = "demo_queue",
     command = "consume", -- 也支持 "ack"
@@ -689,6 +831,7 @@ const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>()
 const activeId = ref('io')
 const helpSections = [
   { id: 'io', title: '输出与流程控制' },
+  { id: 'timer', title: '定时器 (timer)' },
   { id: 'json', title: '高效 JSON 模块' },
   { id: 'engine_api', title: 'Engine 通用 API' },
   { id: 'sql', title: 'SQL 引擎 CRUD' },
