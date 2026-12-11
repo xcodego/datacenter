@@ -81,6 +81,7 @@ type compiledPlan struct {
 type fnRef struct {
 	name string
 	fn   UDF
+	fast func([]val) val
 	nArg int
 }
 
@@ -419,7 +420,7 @@ func resolveFunc(cp *compiledPlan, name string, argc int) (idx int, nArg int, er
 			return 0, 0, fmt.Errorf("function %s expects %d args, got %d", name, fn.nArg, argc)
 		}
 		idx = len(cp.funcs)
-		cp.funcs = append(cp.funcs, fnRef{name: name, fn: fn.fn, nArg: fn.nArg})
+		cp.funcs = append(cp.funcs, fnRef{name: name, fn: fn.fn, fast: fn.fast, nArg: fn.nArg})
 		return idx, fn.nArg, nil
 	}
 	if cp.engine != nil {

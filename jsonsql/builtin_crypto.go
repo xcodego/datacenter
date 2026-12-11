@@ -13,7 +13,7 @@ import (
 )
 
 func registerCryptoBuiltins() {
-	registerBuiltin("md5", 1, fnMD5)
+	registerBuiltinFast("md5", 1, fnMD5, fastMD5)
 	registerBuiltin("sha1", 1, fnSHA1)
 	registerBuiltin("sha", 1, fnSHA1)
 	registerBuiltin("sha2", 2, fnSHA2)
@@ -22,6 +22,15 @@ func registerCryptoBuiltins() {
 	registerBuiltin("aes_encrypt", -1, fnAESEncrypt)
 	registerBuiltin("aes_decrypt", -1, fnAESDecrypt)
 	registerBuiltin("random_bytes", 1, fnRandomBytes)
+}
+
+func fastMD5(args []val) val {
+	s, ok := args[0].toString()
+	if !ok {
+		return val{typ: TypeNull}
+	}
+	sum := md5.Sum([]byte(s))
+	return val{typ: TypeString, s: hex.EncodeToString(sum[:])}
 }
 
 func fnMD5(_ CallCtx, args []Value) (Value, error) {

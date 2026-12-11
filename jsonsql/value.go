@@ -108,8 +108,10 @@ func (v val) Get(path ...string) Value {
 	return cur
 }
 
+const objMapThreshold = 16
+
 func (v *val) ensureObjM() {
-	if v.objM != nil {
+	if v.objM != nil || len(v.obj) <= objMapThreshold {
 		return
 	}
 	v.objM = make(map[string]int, len(v.obj))

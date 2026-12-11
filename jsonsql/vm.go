@@ -147,12 +147,10 @@ func evalExpr(ce *compiledExpr, cp *compiledPlan, ec *evalCtx) val {
 			ec.push(matchRegexp(l, r))
 		case opIn, opNotIn:
 			n := in.a
-			vals := make([]val, n)
-			for i := n - 1; i >= 0; i-- {
-				vals[i] = ec.pop()
-			}
-			x := ec.pop()
-			res := inList(x, vals)
+			base := len(ec.stack) - n
+			x := ec.stack[base-1]
+			res := inList(x, ec.stack[base:])
+			ec.stack = ec.stack[:base-1]
 			if in.op == opNotIn {
 				if res.typ == TypeBool {
 					res.b = !res.b
@@ -172,6 +170,14 @@ func evalExpr(ce *compiledExpr, cp *compiledPlan, ec *evalCtx) val {
 			ec.push(res)
 		case opCall:
 			argc := in.b
+			fn := cp.funcs[in.a]
+			if fn.fast != nil {
+				base := len(ec.stack) - argc
+				res := fn.fast(ec.stack[base:])
+				ec.stack = ec.stack[:base]
+				ec.push(res)
+				break
+			}
 			if cap(ec.args) < argc {
 				ec.args = make([]Value, argc)
 			} else {
@@ -180,7 +186,6 @@ func evalExpr(ce *compiledExpr, cp *compiledPlan, ec *evalCtx) val {
 			for i := argc - 1; i >= 0; i-- {
 				ec.args[i] = ec.pop()
 			}
-			fn := cp.funcs[in.a]
 			res, err := fn.fn(callCtx{eng: cp.engine}, ec.args)
 			if err != nil || res == nil {
 				ec.push(val{typ: TypeNull})

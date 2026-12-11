@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 func registerJSONBuiltins() {
-	registerBuiltin("json_extract", 2, fnJSONExtract)
-	registerBuiltin("json_unquote", 1, fnJSONUnquote)
-	registerBuiltin("json_type", 1, fnJSONType)
+	registerBuiltinFast("json_extract", 2, fnJSONExtract, fastJSONExtract)
+	registerBuiltinFast("json_unquote", 1, fnJSONUnquote, fastJSONUnquote)
+	registerBuiltinFast("json_type", 1, fnJSONType, fastJSONType)
 	registerBuiltin("json_array", -1, fnJSONArray)
 	registerBuiltin("json_object", -1, fnJSONObject)
 	registerBuiltin("json_quote", 1, fnJSONQuote)
@@ -35,6 +37,56 @@ func registerJSONBuiltins() {
 	registerBuiltin("json_value", -1, fnJSONValue)
 	registerBuiltin("json_schema_valid", 2, fnJSONSchemaValid)
 	registerBuiltin("json_schema_validation_report", 2, fnJSONSchemaReport)
+}
+
+func fastJSONExtract(args []val) val {
+	ps, ok := args[1].toString()
+	if !ok {
+		return val{typ: TypeNull}
+	}
+	segs, err := parseJSONPath(ps)
+	if err != nil {
+		return val{typ: TypeNull}
+	}
+	return pathGet(args[0], segs)
+}
+
+func fastJSONUnquote(args []val) val {
+	v := args[0]
+	if v.typ == TypeString {
+		s := v.s
+		if len(s) >= 2 && s[0] == '"' {
+			var out string
+			if err := json.Unmarshal([]byte(s), &out); err == nil {
+				return val{typ: TypeString, s: out}
+			}
+		}
+		return val{typ: TypeString, s: s}
+	}
+	s, ok := v.toString()
+	if !ok {
+		return val{typ: TypeNull}
+	}
+	return val{typ: TypeString, s: s}
+}
+
+func fastJSONType(args []val) val {
+	switch args[0].typ {
+	case TypeNull:
+		return val{typ: TypeString, s: "NULL"}
+	case TypeBool:
+		return val{typ: TypeString, s: "BOOLEAN"}
+	case TypeInt, TypeFloat:
+		return val{typ: TypeString, s: "DOUBLE"}
+	case TypeString:
+		return val{typ: TypeString, s: "STRING"}
+	case TypeArray:
+		return val{typ: TypeString, s: "ARRAY"}
+	case TypeObject:
+		return val{typ: TypeString, s: "OBJECT"}
+	default:
+		return val{typ: TypeString, s: "NULL"}
+	}
 }
 
 func fnJSONExtract(_ CallCtx, args []Value) (Value, error) {
@@ -633,7 +685,30 @@ func itoa(i int) string {
 	return formatDecInt(int64(i))
 }
 
+var (
+	jsonPathCache      sync.Map
+	jsonPathCacheCount atomic.Int64
+)
+
+const maxJSONPathCacheEntries = 4096
+
 func parseJSONPath(p string) ([]pathSeg, error) {
+	if cached, ok := jsonPathCache.Load(p); ok {
+		return cached.([]pathSeg), nil
+	}
+	segs, err := parseJSONPathUncached(p)
+	if err != nil {
+		return nil, err
+	}
+	if jsonPathCacheCount.Load() < maxJSONPathCacheEntries {
+		if _, loaded := jsonPathCache.LoadOrStore(p, segs); !loaded {
+			jsonPathCacheCount.Add(1)
+		}
+	}
+	return segs, nil
+}
+
+func parseJSONPathUncached(p string) ([]pathSeg, error) {
 	p = strings.TrimSpace(p)
 	if p == "$" {
 		return nil, nil

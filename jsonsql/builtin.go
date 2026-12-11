@@ -10,6 +10,7 @@ import (
 
 type builtin struct {
 	fn   UDF
+	fast func([]val) val
 	nArg int // -1 = variadic
 }
 
@@ -17,6 +18,10 @@ var builtins = map[string]builtin{}
 
 func registerBuiltin(name string, nArg int, fn UDF) {
 	builtins[strings.ToLower(name)] = builtin{fn: fn, nArg: nArg}
+}
+
+func registerBuiltinFast(name string, nArg int, fn UDF, fast func([]val) val) {
+	builtins[strings.ToLower(name)] = builtin{fn: fn, fast: fast, nArg: nArg}
 }
 
 func init() {
@@ -58,13 +63,61 @@ func argFloat(v Value) (float64, bool) {
 }
 
 func registerFlowBuiltins() {
-	registerBuiltin("ifnull", 2, fnIfNull)
-	registerBuiltin("coalesce", -1, fnCoalesce)
-	registerBuiltin("if", 3, fnIf)
-	registerBuiltin("nullif", 2, fnNullIf)
-	registerBuiltin("isnull", 1, fnIsNull)
+	registerBuiltinFast("ifnull", 2, fnIfNull, fastIfNull)
+	registerBuiltinFast("coalesce", -1, fnCoalesce, fastCoalesce)
+	registerBuiltinFast("if", 3, fnIf, fastIf)
+	registerBuiltinFast("nullif", 2, fnNullIf, fastNullIf)
+	registerBuiltinFast("isnull", 1, fnIsNull, fastIsNull)
 	registerBuiltin("greatest", -1, fnGreatest)
 	registerBuiltin("least", -1, fnLeast)
+}
+
+func fastIfNull(args []val) val {
+	if len(args) != 2 {
+		return val{typ: TypeNull}
+	}
+	if args[0].typ != TypeNull {
+		return args[0]
+	}
+	return args[1]
+}
+
+func fastCoalesce(args []val) val {
+	for _, a := range args {
+		if a.typ != TypeNull {
+			return a
+		}
+	}
+	return val{typ: TypeNull}
+}
+
+func fastIf(args []val) val {
+	if len(args) != 3 {
+		return val{typ: TypeNull}
+	}
+	t, known := args[0].asBool3()
+	if known && t {
+		return args[1]
+	}
+	return args[2]
+}
+
+func fastNullIf(args []val) val {
+	if len(args) != 2 {
+		return val{typ: TypeNull}
+	}
+	c := compare(opEq, args[0], args[1])
+	if c.typ == TypeBool && c.b {
+		return val{typ: TypeNull}
+	}
+	return args[0]
+}
+
+func fastIsNull(args []val) val {
+	if len(args) != 1 {
+		return val{typ: TypeNull}
+	}
+	return val{typ: TypeBool, b: args[0].typ == TypeNull}
 }
 
 func fnIfNull(_ CallCtx, args []Value) (Value, error) {
@@ -152,13 +205,13 @@ func fnLeast(_ CallCtx, args []Value) (Value, error) {
 }
 
 func registerStringBuiltins() {
-	registerBuiltin("concat", -1, fnConcat)
+	registerBuiltinFast("concat", -1, fnConcat, fastConcat)
 	registerBuiltin("concat_ws", -1, fnConcatWS)
-	registerBuiltin("sprintf", -1, fnSprintf)
-	registerBuiltin("upper", 1, fnUpper)
-	registerBuiltin("ucase", 1, fnUpper)
-	registerBuiltin("lower", 1, fnLower)
-	registerBuiltin("lcase", 1, fnLower)
+	registerBuiltinFast("sprintf", -1, fnSprintf, fastSprintf)
+	registerBuiltinFast("upper", 1, fnUpper, fastUpper)
+	registerBuiltinFast("ucase", 1, fnUpper, fastUpper)
+	registerBuiltinFast("lower", 1, fnLower, fastLower)
+	registerBuiltinFast("lcase", 1, fnLower, fastLower)
 	registerBuiltin("length", 1, fnLengthBytes)
 	registerBuiltin("octet_length", 1, fnLengthBytes)
 	registerBuiltin("char_length", 1, fnCharLength)
@@ -196,6 +249,52 @@ func registerStringBuiltins() {
 	registerBuiltin("bin", 1, fnBin)
 	registerBuiltin("oct", 1, fnOct)
 	registerBuiltin("soundex", 1, fnSoundex)
+}
+
+func fastConcat(args []val) val {
+	var b strings.Builder
+	for _, v := range args {
+		if v.typ == TypeNull {
+			return val{typ: TypeNull}
+		}
+		s, ok := v.toString()
+		if !ok {
+			return val{typ: TypeNull}
+		}
+		b.WriteString(s)
+	}
+	return val{typ: TypeString, s: b.String()}
+}
+
+func fastSprintf(args []val) val {
+	if len(args) < 1 {
+		return val{typ: TypeNull}
+	}
+	format, ok := args[0].toString()
+	if !ok {
+		return val{typ: TypeNull}
+	}
+	vals := make([]any, 0, len(args)-1)
+	for _, a := range args[1:] {
+		vals = append(vals, valueToGoAny(a))
+	}
+	return val{typ: TypeString, s: fmt.Sprintf(format, vals...)}
+}
+
+func fastUpper(args []val) val {
+	s, ok := args[0].toString()
+	if !ok {
+		return val{typ: TypeNull}
+	}
+	return val{typ: TypeString, s: strings.ToUpper(s)}
+}
+
+func fastLower(args []val) val {
+	s, ok := args[0].toString()
+	if !ok {
+		return val{typ: TypeNull}
+	}
+	return val{typ: TypeString, s: strings.ToLower(s)}
 }
 
 func fnConcat(_ CallCtx, args []Value) (Value, error) {
