@@ -116,7 +116,11 @@ func buildStreamQuery(sqlText string, opt cursorStreamOpts, last []any) (string,
 		if i > 0 {
 			sb.WriteString(", ")
 		}
-		sb.WriteString(q("t") + "." + q(c) + " " + dir)
+		sb.WriteString(q("t"))
+		sb.WriteString(".")
+		sb.WriteString(q(c))
+		sb.WriteString(" ")
+		sb.WriteString(dir)
 	}
 	args = append(args, opt.Batch)
 	sb.WriteString(" LIMIT ")

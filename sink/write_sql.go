@@ -243,14 +243,19 @@ func writeSQLUpsert(ctx context.Context, cfg writerCfg, t *target, cols []string
 		if len(setCols) == 0 {
 			// 仅有唯一列：写成 id=id 保持语法合法
 			q := quoteIdent(t.typ, uids[0])
-			b.WriteString(q + "=" + q)
+			b.WriteString(q)
+			b.WriteString("=")
+			b.WriteString(q)
 		} else {
 			for i, c := range setCols {
 				if i > 0 {
 					b.WriteByte(',')
 				}
 				q := quoteIdent(t.typ, c)
-				b.WriteString(q + "=VALUES(" + q + ")")
+				b.WriteString(q)
+				b.WriteString("=VALUES(")
+				b.WriteString(q)
+				b.WriteString(")")
 			}
 		}
 	case "doris", "clickhouse", "risingwave":
