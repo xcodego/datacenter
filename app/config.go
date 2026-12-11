@@ -77,6 +77,7 @@ func (d DataSource) Addrs() []string {
 
 // Config is the root config.yaml structure.
 type Config struct {
+	Title             string       `yaml:"title"`
 	Port              int          `yaml:"port"`
 	Meta              string       `yaml:"meta"`
 	LuaStopTimeoutSec int          `yaml:"lua_stop_timeout_sec"`

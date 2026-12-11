@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"html"
 	"io/fs"
 	"net/http"
 	"strings"
@@ -52,6 +53,7 @@ func Run(ctx context.Context) error {
 				http.Error(w, "index.html missing", http.StatusInternalServerError)
 				return
 			}
+			data = injectTitle(data, app.Cfg.Title)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 			w.Header().Set("Pragma", "no-cache")
@@ -89,4 +91,24 @@ func Run(ctx context.Context) error {
 	app.WaitWorkers()
 	reg.Close()
 	return nil
+}
+
+func injectTitle(indexHTML []byte, title string) []byte {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return indexHTML
+	}
+	s := string(indexHTML)
+	const openTag = "<title>"
+	const closeTag = "</title>"
+	start := strings.Index(s, openTag)
+	if start < 0 {
+		return indexHTML
+	}
+	end := strings.Index(s[start+len(openTag):], closeTag)
+	if end < 0 {
+		return indexHTML
+	}
+	end += start + len(openTag)
+	return []byte(s[:start+len(openTag)] + html.EscapeString(t) + s[end:])
 }
