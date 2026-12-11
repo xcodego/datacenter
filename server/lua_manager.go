@@ -51,9 +51,10 @@ type luaTaskRuntime struct {
 	hasReport bool
 	reportVal any
 
-	prints            []string
-	pendingDBPrints   []string
-	pendingPushPrints []string
+	prints                  []string
+	pendingDBPrints         []string
+	pendingPushPrints       []string
+	lastBroadcastPrintCount int
 
 	// running state
 	runCancel context.CancelFunc
@@ -180,6 +181,7 @@ func (m *LuaManager) StartRuntime(ctx context.Context) {
 		}
 		if lines, err := app.LoadLuaTaskPrints(qid, MaxLuaPrintLines); err == nil && len(lines) > 0 {
 			t.prints = lines
+			t.lastBroadcastPrintCount = len(lines)
 		}
 		t.mu.Unlock()
 		if st.DesiredRunning {
@@ -187,9 +189,9 @@ func (m *LuaManager) StartRuntime(ctx context.Context) {
 		}
 	}
 
-	// 2. Auto-start tasks that were running before restart
+	// 2. Auto-start tasks that were running before restart (preserve persisted print/report)
 	for _, qid := range autoStartIDs {
-		if err := m.Start(qid); err != nil && app.Logger != nil {
+		if err := m.start(qid, false); err != nil && app.Logger != nil {
 			app.Logger.Warn("auto-start lua task failed", zap.Int64("query_id", qid), zap.Error(err))
 		}
 	}
@@ -209,6 +211,7 @@ func (m *LuaManager) StartRuntime(ctx context.Context) {
 				m.flushPushPrints()
 			case <-flushTicker.C:
 				m.flushDBPrints()
+				m.broadcastPrintCountChanges()
 			case <-ctx.Done():
 				m.shutdownAll()
 				return
@@ -370,8 +373,13 @@ func (m *LuaManager) ListSummaries(queryIDs []int64) map[int64]LuaTaskSummary {
 	return out
 }
 
-// Start launches a Lua task using its confirmed code in saved_queries.
+// Start launches a Lua task using its confirmed code in saved_queries,
+// clearing previous server-side print and report output.
 func (m *LuaManager) Start(queryID int64) error {
+	return m.start(queryID, true)
+}
+
+func (m *LuaManager) start(queryID int64, clearOutput bool) error {
 	unlock := m.LockTaskOp(queryID)
 	defer unlock()
 	q, err := app.GetSavedQueryByID(queryID, app.LuaEngineKey)
@@ -396,6 +404,14 @@ func (m *LuaManager) Start(queryID int64) error {
 		return fmt.Errorf("任务已在运行中")
 	}
 
+	if clearOutput {
+		t.prints = nil
+		t.pendingDBPrints = nil
+		t.pendingPushPrints = nil
+		t.hasReport = false
+		t.reportVal = nil
+	}
+
 	runCtx, cancel := context.WithCancel(context.Background())
 	stopCh := make(chan struct{})
 	doneCh := make(chan struct{})
@@ -410,6 +426,29 @@ func (m *LuaManager) Start(queryID int64) error {
 	t.doneCh = doneCh
 	t.shutting = false
 	t.mu.Unlock()
+
+	if clearOutput {
+		_ = app.ClearLuaTaskPrints(queryID)
+		_ = app.SaveLuaTaskReport(queryID, false, "")
+		m.pushToSubscribers(m.printSubs, queryID, wsResponse{
+			Event: "lua_task_print",
+			OK:    true,
+			Data: map[string]any{
+				"query_id": queryID,
+				"cleared":  true,
+				"lines":    []string{},
+			},
+		})
+		m.pushToSubscribers(m.reportSubs, queryID, wsResponse{
+			Event: "lua_task_report",
+			OK:    true,
+			Data: map[string]any{
+				"query_id":   queryID,
+				"has_report": false,
+				"value":      nil,
+			},
+		})
+	}
 
 	_ = app.SetLuaTaskDesiredRunning(queryID, true)
 	_ = app.UpsertLuaTaskStatus(queryID, "running", "", now)
@@ -789,6 +828,26 @@ func (m *LuaManager) flushDBPrintsFor(t *luaTaskRuntime) {
 	}
 }
 
+// broadcastPrintCountChanges notifies clients every 500ms when a task's print_count changed,
+// so collapsed print panels still show live line counts without pushing log bodies.
+func (m *LuaManager) broadcastPrintCountChanges() {
+	m.mu.RLock()
+	tasks := make([]*luaTaskRuntime, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		tasks = append(tasks, t)
+	}
+	m.mu.RUnlock()
+
+	for _, t := range tasks {
+		t.mu.Lock()
+		changed := len(t.prints) != t.lastBroadcastPrintCount
+		t.mu.Unlock()
+		if changed {
+			m.broadcastStatus(t.queryID)
+		}
+	}
+}
+
 func (m *LuaManager) pushToSubscribers(subMap map[int64]map[uint64]struct{}, queryID int64, resp wsResponse) {
 	m.mu.RLock()
 	subs := subMap[queryID]
@@ -812,6 +871,7 @@ func (m *LuaManager) pushToSubscribers(subMap map[int64]map[uint64]struct{}, que
 func (m *LuaManager) broadcastStatus(queryID int64) {
 	t := m.getOrCreateTask(queryID)
 	t.mu.Lock()
+	t.lastBroadcastPrintCount = len(t.prints)
 	sum := t.summaryLocked()
 	t.mu.Unlock()
 
