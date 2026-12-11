@@ -414,6 +414,51 @@
           </div>
           <div v-if="error" style="color:#f56c6c;margin-bottom:8px">{{ error }}</div>
           <el-tabs v-model="mviewTab">
+            <el-tab-pane v-if="engine?.type === 'risingwave'" label="数据" name="data">
+              <div
+                class="sql-editor-wrap table-data-editor-wrap"
+                :style="{ height: tableDataEditorHeight + 'px' }"
+                @mousedown="onTableDataEditorMouseDown"
+              >
+                <Codemirror
+                  v-model="tableDataSQL"
+                  :extensions="tableDataExtensions"
+                  :style="{ height: '100%' }"
+                />
+              </div>
+              <div class="table-data-toolbar">
+                <el-button type="primary" size="small" :loading="tableDataRunning" @click="runTableData">
+                  {{ tableDataHasSelection ? '执行选中' : '查询数据' }}
+                </el-button>
+                <span class="table-data-hint">⌘/Ctrl + Enter 执行（有选中执行选中），⌘/Ctrl + S 保存；仅支持单条查询语句</span>
+                <span v-if="tableDataResult?.ok" class="stmt-result-meta">
+                  {{ tableDataRows.length }} 行 · {{ tableDataResult?.ms }} ms
+                </span>
+              </div>
+              <div v-if="tableDataResult && !tableDataResult.ok" class="table-data-error">
+                {{ tableDataResult.error }}
+              </div>
+              <el-table
+                v-else-if="tableDataRows.length"
+                :data="tableDataRows"
+                border
+                stripe
+                max-height="480"
+                size="small"
+                class="stmt-result-table"
+                @cell-dblclick="(row: any, column: any) => tableDataResult && onStmtCellDblClick(tableDataResult, row, column)"
+              >
+                <el-table-column
+                  v-for="col in tableDataColumns"
+                  :key="col"
+                  :prop="col"
+                  :label="col"
+                  min-width="120"
+                  show-overflow-tooltip
+                />
+              </el-table>
+              <div v-else-if="tableDataResult" class="stmt-result-empty">无数据</div>
+            </el-tab-pane>
             <el-tab-pane label="建表语句" name="ddl">
               <div class="sql-editor-wrap">
                 <Codemirror
@@ -1752,75 +1797,195 @@
             </el-tabs>
           </template>
           <template v-else-if="caps.objectKind === 'index'">
-            <div style="margin-bottom:8px;color:#909399;font-size:13px">
-              Elasticsearch mapping：已有字段不可改类型/删除；可追加新字段。datetime 会写成 ES date，且必须指定 format。
-            </div>
-            <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              <el-button type="primary" size="small" :disabled="running" @click="addEsField">
-                新增字段
-              </el-button>
-            </div>
-            <el-table :data="schemaRows" row-key="key" border stripe max-height="560">
-              <el-table-column label="字段名" min-width="180">
-                <template #default="{ row }">
-                  <el-input
-                    v-model="row.name"
-                    size="small"
-                    :disabled="!row.isNew"
-                    placeholder="字段名，如 title"
+            <el-tabs v-if="panel === 'table'" v-model="esIndexTab">
+              <el-tab-pane label="数据" name="data">
+                <div
+                  class="sql-editor-wrap table-data-editor-wrap"
+                  :style="{ height: tableDataEditorHeight + 'px' }"
+                  @mousedown="onTableDataEditorMouseDown"
+                >
+                  <Codemirror
+                    v-model="tableDataSQL"
+                    :extensions="tableDataExtensions"
+                    :style="{ height: '100%' }"
                   />
-                </template>
-              </el-table-column>
-              <el-table-column label="类型" min-width="150">
-                <template #default="{ row }">
-                  <el-select
-                    v-model="row.type"
-                    size="small"
-                    filterable
-                    allow-create
-                    :disabled="!row.isNew"
-                    style="width:100%"
-                    @change="(v: string) => onEsFieldTypeChange(row, v)"
-                  >
-                    <el-option v-for="t in esFieldTypes" :key="t" :label="t" :value="t" />
-                  </el-select>
-                </template>
-              </el-table-column>
-              <el-table-column label="格式" min-width="280">
-                <template #default="{ row }">
-                  <el-select
-                    v-if="isEsDatetimeType(row.type)"
-                    v-model="row.extra"
-                    size="small"
-                    filterable
-                    allow-create
-                    clearable
-                    default-first-option
-                    :disabled="!row.isNew"
-                    placeholder="必填，如 yyyy-MM-dd HH:mm:ss||epoch_millis"
-                    style="width:100%"
-                  >
-                    <el-option
-                      v-for="f in esDatetimeFormatPresets"
-                      :key="f"
-                      :label="f"
-                      :value="f"
+                </div>
+                <div class="table-data-toolbar">
+                  <el-button type="primary" size="small" :loading="tableDataRunning" @click="runTableData">
+                    {{ tableDataHasSelection ? '执行选中' : '查询数据' }}
+                  </el-button>
+                  <span class="table-data-hint">⌘/Ctrl + Enter 执行（有选中执行选中），⌘/Ctrl + S 保存；支持 GET /_search 查询</span>
+                  <span v-if="tableDataResult?.ok" class="stmt-result-meta">
+                    {{ tableDataRows.length }} 行 · {{ tableDataResult?.ms }} ms
+                  </span>
+                </div>
+                <div v-if="tableDataResult && !tableDataResult.ok" class="table-data-error">
+                  {{ tableDataResult.error }}
+                </div>
+                <el-table
+                  v-else-if="tableDataRows.length"
+                  :data="tableDataRows"
+                  border
+                  stripe
+                  max-height="480"
+                  size="small"
+                  class="stmt-result-table"
+                  @cell-dblclick="(row: any, column: any) => tableDataResult && onStmtCellDblClick(tableDataResult, row, column)"
+                >
+                  <el-table-column
+                    v-for="col in tableDataColumns"
+                    :key="col"
+                    :prop="col"
+                    :label="col"
+                    min-width="120"
+                    show-overflow-tooltip
+                  />
+                </el-table>
+                <div v-else-if="tableDataResult" class="stmt-result-empty">无数据</div>
+              </el-tab-pane>
+              <el-tab-pane label="Mapping" name="mapping">
+                <div style="margin-bottom:8px;color:#909399;font-size:13px">
+                  Elasticsearch mapping：已有字段不可改类型/删除；可追加新字段。datetime 会写成 ES date，且必须指定 format。
+                </div>
+                <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <el-button type="primary" size="small" :disabled="running" @click="addEsField">
+                    新增字段
+                  </el-button>
+                </div>
+                <el-table :data="schemaRows" row-key="key" border stripe max-height="560">
+                  <el-table-column label="字段名" min-width="180">
+                    <template #default="{ row }">
+                      <el-input
+                        v-model="row.name"
+                        size="small"
+                        :disabled="!row.isNew"
+                        placeholder="字段名，如 title"
+                      />
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="类型" min-width="150">
+                    <template #default="{ row }">
+                      <el-select
+                        v-model="row.type"
+                        size="small"
+                        filterable
+                        allow-create
+                        :disabled="!row.isNew"
+                        style="width:100%"
+                        @change="(v: string) => onEsFieldTypeChange(row, v)"
+                      >
+                        <el-option v-for="t in esFieldTypes" :key="t" :label="t" :value="t" />
+                      </el-select>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="格式" min-width="280">
+                    <template #default="{ row }">
+                      <el-select
+                        v-if="isEsDatetimeType(row.type)"
+                        v-model="row.extra"
+                        size="small"
+                        filterable
+                        allow-create
+                        clearable
+                        default-first-option
+                        :disabled="!row.isNew"
+                        placeholder="必填，如 yyyy-MM-dd HH:mm:ss||epoch_millis"
+                        style="width:100%"
+                      >
+                        <el-option
+                          v-for="f in esDatetimeFormatPresets"
+                          :key="f"
+                          :label="f"
+                          :value="f"
+                        />
+                      </el-select>
+                      <span v-else style="color:#c0c4cc">—</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="90" fixed="right">
+                    <template #default="{ $index, row }">
+                      <el-button
+                        link
+                        type="danger"
+                        :disabled="!row.isNew"
+                        @click="schemaRows.splice($index, 1)"
+                      >删除</el-button>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </el-tab-pane>
+            </el-tabs>
+            <template v-else>
+              <div style="margin-bottom:8px;color:#909399;font-size:13px">
+                Elasticsearch mapping：已有字段不可改类型/删除；可追加新字段。datetime 会写成 ES date，且必须指定 format。
+              </div>
+              <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <el-button type="primary" size="small" :disabled="running" @click="addEsField">
+                  新增字段
+                </el-button>
+              </div>
+              <el-table :data="schemaRows" row-key="key" border stripe max-height="560">
+                <el-table-column label="字段名" min-width="180">
+                  <template #default="{ row }">
+                    <el-input
+                      v-model="row.name"
+                      size="small"
+                      :disabled="!row.isNew"
+                      placeholder="字段名，如 title"
                     />
-                  </el-select>
-                  <span v-else style="color:#c0c4cc">—</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="操作" width="90" fixed="right">
-                <template #default="{ $index, row }">
-                  <el-button
-                    link
-                    type="danger"
-                    :disabled="!row.isNew"
-                    @click="schemaRows.splice($index, 1)"
-                  >删除</el-button>
-                </template>
-              </el-table-column>
-            </el-table>
+                  </template>
+                </el-table-column>
+                <el-table-column label="类型" min-width="150">
+                  <template #default="{ row }">
+                    <el-select
+                      v-model="row.type"
+                      size="small"
+                      filterable
+                      allow-create
+                      :disabled="!row.isNew"
+                      style="width:100%"
+                      @change="(v: string) => onEsFieldTypeChange(row, v)"
+                    >
+                      <el-option v-for="t in esFieldTypes" :key="t" :label="t" :value="t" />
+                    </el-select>
+                  </template>
+                </el-table-column>
+                <el-table-column label="格式" min-width="280">
+                  <template #default="{ row }">
+                    <el-select
+                      v-if="isEsDatetimeType(row.type)"
+                      v-model="row.extra"
+                      size="small"
+                      filterable
+                      allow-create
+                      clearable
+                      default-first-option
+                      :disabled="!row.isNew"
+                      placeholder="必填，如 yyyy-MM-dd HH:mm:ss||epoch_millis"
+                      style="width:100%"
+                    >
+                      <el-option
+                        v-for="f in esDatetimeFormatPresets"
+                        :key="f"
+                        :label="f"
+                        :value="f"
+                      />
+                    </el-select>
+                    <span v-else style="color:#c0c4cc">—</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="90" fixed="right">
+                  <template #default="{ $index, row }">
+                    <el-button
+                      link
+                      type="danger"
+                      :disabled="!row.isNew"
+                      @click="schemaRows.splice($index, 1)"
+                    >删除</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </template>
           </template>
           <template v-else>
           <div
@@ -1853,6 +2018,51 @@
             </template>
           </div>
           <el-tabs v-model="schemaTab">
+            <el-tab-pane v-if="panel === 'table'" label="数据" name="data">
+              <div
+                class="sql-editor-wrap table-data-editor-wrap"
+                :style="{ height: tableDataEditorHeight + 'px' }"
+                @mousedown="onTableDataEditorMouseDown"
+              >
+                <Codemirror
+                  v-model="tableDataSQL"
+                  :extensions="tableDataExtensions"
+                  :style="{ height: '100%' }"
+                />
+              </div>
+              <div class="table-data-toolbar">
+                <el-button type="primary" size="small" :loading="tableDataRunning" @click="runTableData">
+                  {{ tableDataHasSelection ? '执行选中' : '查询数据' }}
+                </el-button>
+                <span class="table-data-hint">⌘/Ctrl + Enter 执行（有选中执行选中），⌘/Ctrl + S 保存；仅支持单条查询语句</span>
+                <span v-if="tableDataResult?.ok" class="stmt-result-meta">
+                  {{ tableDataRows.length }} 行 · {{ tableDataResult?.ms }} ms
+                </span>
+              </div>
+              <div v-if="tableDataResult && !tableDataResult.ok" class="table-data-error">
+                {{ tableDataResult.error }}
+              </div>
+              <el-table
+                v-else-if="tableDataRows.length"
+                :data="tableDataRows"
+                border
+                stripe
+                max-height="480"
+                size="small"
+                class="stmt-result-table"
+                @cell-dblclick="(row: any, column: any) => tableDataResult && onStmtCellDblClick(tableDataResult, row, column)"
+              >
+                <el-table-column
+                  v-for="col in tableDataColumns"
+                  :key="col"
+                  :prop="col"
+                  :label="col"
+                  min-width="120"
+                  show-overflow-tooltip
+                />
+              </el-table>
+              <div v-else-if="tableDataResult" class="stmt-result-empty">无数据</div>
+            </el-tab-pane>
             <el-tab-pane label="字段" name="columns">
               <div v-if="canEditSchema" style="margin-bottom:8px">
                 <el-button type="primary" size="small" :disabled="running" @click="addColumn">新增字段</el-button>
@@ -3778,13 +3988,26 @@ const rwSinkCustomWithKeyOptions = [
   'schema.name',
 ]
 
-const mviewTab = ref<'info' | 'columns' | 'ddl'>('ddl')
+const mviewTab = ref<'data' | 'info' | 'columns' | 'ddl'>('ddl')
 const mviewInfo = ref<Record<string, any>>({})
 const mviewCreateSQL = ref('')
 const savedQueries = ref<SavedQueryItem[]>([])
 const currentQueryId = ref<number | null>(null)
 const sql = ref('SELECT 1 LIMIT 100')
-const schemaTab = ref<'columns' | 'indexes' | 'props' | 'ddl'>('columns')
+const schemaTab = ref<'data' | 'columns' | 'indexes' | 'props' | 'ddl'>('columns')
+// 表「数据」标签：SQL 编辑 + 查询结果（与查询面板的执行状态相互独立）
+const tableDataSQL = ref('')
+const tableDataResult = ref<StmtResultItem | null>(null)
+const tableDataRunning = ref(false)
+const tableDataHasSelection = ref(false)
+const tableDataEditorHeight = ref(100)
+let tableDataEditorView: EditorView | null = null
+const tableDataRows = computed(() =>
+  tableDataResult.value?.ok ? stmtResultRows(tableDataResult.value) : [],
+)
+const tableDataColumns = computed(() =>
+  tableDataResult.value?.ok ? stmtResultColumns(tableDataResult.value) : [],
+)
 const schemaRows = ref<ColumnDef[]>([])
 const originSchema = ref<ColumnDef[]>([])
 const indexRows = ref<IndexDef[]>([])
@@ -3867,8 +4090,8 @@ const confirmDialogHint = computed(() => {
 
 function sqlDialectExt() {
   const d = caps.value.sqlDialect
-  if (d === 'postgresql') return sqlLang({ dialect: PostgreSQL })
-  return sqlLang({ dialect: MySQL })
+  if (d === 'postgresql') return sqlLang({ dialect: PostgreSQL, upperCaseKeywords: true })
+  return sqlLang({ dialect: MySQL, upperCaseKeywords: true })
 }
 
 function queryLangExt() {
@@ -3884,6 +4107,44 @@ function queryLangExt() {
 }
 
 const sqlExtensions = computed(() => [sqlDialectExt(), oneDark, EditorView.lineWrapping])
+const tableDataExtensions = computed(() => [
+  ...sqlExtensions.value,
+  autocompletion(),
+  EditorView.updateListener.of((update) => {
+    tableDataEditorView = update.view
+    if (update.selectionSet || update.docChanged || update.focusChanged) {
+      const sel = update.state.selection.main
+      tableDataHasSelection.value = sel.from !== sel.to
+    }
+  }),
+  Prec.highest(
+    keymap.of([
+      {
+        key: 'Tab',
+        run: (view) => {
+          if (completionStatus(view.state) === 'active') {
+            return acceptCompletion(view)
+          }
+          return false
+        },
+      },
+      {
+        key: 'Mod-Enter',
+        run: () => {
+          void runTableData()
+          return true
+        },
+      },
+      {
+        key: 'Mod-s',
+        run: () => {
+          saveTableDataSQL()
+          return true
+        },
+      },
+    ]),
+  ),
+])
 const confirmEditorExtensions = computed(() => {
   if (
     isEsConfirmAction.value ||
@@ -4326,6 +4587,10 @@ function selectTable(t: string) {
     indexRows.value = []
     originIndexes.value = []
     error.value = ''
+    tableDataSQL.value = loadSavedTableDataSQL(t) || defaultQueryText(t)
+    tableDataResult.value = null
+    tableDataEditorHeight.value = 150
+    esIndexTab.value = 'data'
     void loadEsMapping()
     return
   }
@@ -4359,7 +4624,140 @@ function selectTable(t: string) {
     void loadRmqQueue().then(() => syncRmqQueueRateTimer())
     return
   }
+  tableDataSQL.value = loadSavedTableDataSQL(t) || defaultQueryText(t)
+  tableDataResult.value = null
+  schemaTab.value = 'data'
   loadTable()
+}
+
+function tableDataStorageKey(table: string): string {
+  return `datacenter:table-data-sql:${name.value}:${database.value || ''}:${table}`
+}
+
+function loadSavedTableDataSQL(table: string): string {
+  if (!table) return ''
+  try {
+    return localStorage.getItem(tableDataStorageKey(table)) || ''
+  } catch {
+    return ''
+  }
+}
+
+function saveTableDataSQL() {
+  const table = panel.value === 'mview' ? currentMView.value : currentTable.value
+  if (!table) return
+  try {
+    const key = tableDataStorageKey(table)
+    if (!tableDataSQL.value.trim()) {
+      localStorage.removeItem(key)
+      ElMessage.success('已清空保存的 SQL，下次将使用默认语句')
+      return
+    }
+    localStorage.setItem(key, tableDataSQL.value)
+    ElMessage.success('已保存')
+  } catch (e: any) {
+    ElMessage.error(`保存失败: ${e?.message || String(e)}`)
+  }
+}
+
+// 有选中执行选中，否则执行全部（与查询面板一致）
+function getTableDataRunnableSQL(): string {
+  const view = tableDataEditorView
+  if (view && view.dom.isConnected) {
+    const sel = view.state.selection.main
+    if (sel.from !== sel.to) {
+      return view.state.doc.sliceString(sel.from, sel.to)
+    }
+  }
+  return tableDataSQL.value
+}
+
+async function runTableData() {
+  if (tableDataRunning.value) return
+  const text = getTableDataRunnableSQL().trim()
+  if (!text) {
+    ElMessage.warning(caps.value.queryLang === 'es-dsl' ? '请输入查询语句' : '请输入 SQL 语句')
+    return
+  }
+  if (caps.value.queryLang === 'es-dsl') {
+    let req: { action: 'query' | 'mutate'; payload: Record<string, unknown> }
+    try {
+      req = esRequestFromDevTools(text)
+    } catch (e: any) {
+      ElMessage.warning(e?.message || String(e))
+      return
+    }
+    if (req.action !== 'query') {
+      ElMessage.warning('数据页仅支持查询语句（GET / POST _search）')
+      return
+    }
+    tableDataRunning.value = true
+    const t0 = performance.now()
+    try {
+      const data = await ws.request('query', {
+        engine: name.value,
+        payload: req.payload,
+      })
+      tableDataResult.value = {
+        index: 1,
+        sql: text,
+        ok: true,
+        ms: Math.round(performance.now() - t0),
+        data,
+      }
+    } catch (e: any) {
+      tableDataResult.value = {
+        index: 1,
+        sql: text,
+        ok: false,
+        ms: Math.round(performance.now() - t0),
+        error: e?.message || String(e),
+      }
+    } finally {
+      tableDataRunning.value = false
+    }
+    return
+  }
+  const stmts = splitSQL(stripSQLComments(text))
+  if (stmts.length !== 1) {
+    ElMessage.warning('数据页一次只能执行一条查询语句')
+    return
+  }
+  const stmt = stmts[0]
+  if (!isReadSQL(stmt)) {
+    ElMessage.warning('数据页仅支持查询语句（SELECT / WITH / SHOW / DESC / EXPLAIN）')
+    return
+  }
+  const invalid = validateRunnableSQL(stmt)
+  if (invalid) {
+    ElMessage.warning(invalid)
+    return
+  }
+  tableDataRunning.value = true
+  const t0 = performance.now()
+  try {
+    const data = await ws.request('query', {
+      engine: name.value,
+      payload: { sql: stmt, limit: 1000 },
+    })
+    tableDataResult.value = {
+      index: 1,
+      sql: stmt,
+      ok: true,
+      ms: Math.round(performance.now() - t0),
+      data,
+    }
+  } catch (e: any) {
+    tableDataResult.value = {
+      index: 1,
+      sql: stmt,
+      ok: false,
+      ms: Math.round(performance.now() - t0),
+      error: e?.message || String(e),
+    }
+  } finally {
+    tableDataRunning.value = false
+  }
 }
 
 // ---- Mongo collection 索引（与 TiDB 索引页一致：行内编辑 → 保存更改） ----
@@ -4376,6 +4774,7 @@ interface MongoIndexRow {
   isNew?: boolean
 }
 const mongoTab = ref('indexes')
+const esIndexTab = ref<'data' | 'mapping'>('data')
 const mongoIndexRows = ref<MongoIndexRow[]>([])
 const mongoOriginIndexes = ref<MongoIndexRow[]>([])
 // ---- Elasticsearch mapping ----
@@ -5703,7 +6102,13 @@ function selectMView(mv: string) {
   currentGroup.value = ''
   currentQueryId.value = null
   newTableName.value = ''
-  mviewTab.value = 'ddl'
+  if (engine.value?.type === 'risingwave') {
+    tableDataSQL.value = loadSavedTableDataSQL(mv) || defaultQueryText(mv)
+    tableDataResult.value = null
+    mviewTab.value = 'data'
+  } else {
+    mviewTab.value = 'ddl'
+  }
   loadMView()
 }
 
@@ -6178,6 +6583,29 @@ function onQueryEditorMouseDown(e: MouseEvent) {
   const onMove = (ev: MouseEvent) => {
     const next = startH + (ev.clientY - startY)
     queryEditorHeight.value = Math.min(900, Math.max(180, next))
+  }
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+  }
+  document.body.style.cursor = 'ns-resize'
+  document.body.style.userSelect = 'none'
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+}
+
+function onTableDataEditorMouseDown(e: MouseEvent) {
+  const el = e.currentTarget as HTMLElement
+  const rect = el.getBoundingClientRect()
+  if (rect.bottom - e.clientY > 6) return
+  e.preventDefault()
+  const startY = e.clientY
+  const startH = tableDataEditorHeight.value
+  const onMove = (ev: MouseEvent) => {
+    const next = startH + (ev.clientY - startY)
+    tableDataEditorHeight.value = Math.min(700, Math.max(100, next))
   }
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
@@ -10215,6 +10643,24 @@ onBeforeUnmount(() => {
 .stmt-result-table {
   width: 100%;
 }
+.table-data-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 8px 0;
+}
+.table-data-hint {
+  color: #909399;
+  font-size: 12px;
+}
+.table-data-error {
+  margin-bottom: 8px;
+  color: #f56c6c;
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 .stmt-result-empty {
   padding: 10px 12px;
   color: #909399;
@@ -10245,11 +10691,18 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
   word-break: break-word;
 }
-.query-editor-wrap {
+.query-editor-wrap,
+.table-data-editor-wrap {
   position: relative;
+}
+.query-editor-wrap {
   min-height: 180px;
 }
-.query-editor-wrap::after {
+.table-data-editor-wrap {
+  min-height: 100px;
+}
+.query-editor-wrap::after,
+.table-data-editor-wrap::after {
   content: '';
   position: absolute;
   left: 0;
@@ -10258,21 +10711,30 @@ onBeforeUnmount(() => {
   height: 6px;
   cursor: ns-resize;
 }
-.query-editor-wrap :deep(.cm-editor) {
+.query-editor-wrap :deep(.cm-editor),
+.table-data-editor-wrap :deep(.cm-editor) {
   height: 100%;
 }
-.query-editor-wrap :deep(.cm-scroller) {
+.query-editor-wrap :deep(.cm-scroller),
+.table-data-editor-wrap :deep(.cm-scroller) {
   overflow: auto;
 }
-.query-editor-wrap :deep(.cm-selectionBackground),
-.query-editor-wrap :deep(.cm-editor .cm-selectionLayer .cm-selectionBackground),
+.sql-editor-wrap :deep(.cm-activeLine),
+.sql-editor-wrap :deep(.cm-activeLineGutter) {
+  background: transparent !important;
+}
+.sql-editor-wrap :deep(.cm-selectionLayer),
+.sql-editor-wrap :deep(.cm-selectionBackground),
+.query-editor-wrap :deep(.cm-selectionLayer),
+.query-editor-wrap :deep(.cm-selectionBackground) {
+  background: transparent !important;
+  opacity: 0 !important;
+}
+.sql-editor-wrap :deep(.cm-content ::selection),
 .query-editor-wrap :deep(.cm-content ::selection) {
   background: rgba(64, 158, 255, 0.55) !important;
 }
-.query-editor-wrap :deep(.cm-focused .cm-selectionBackground),
-.query-editor-wrap :deep(.cm-editor.cm-focused .cm-selectionLayer .cm-selectionBackground) {
-  background: rgba(64, 158, 255, 0.65) !important;
-}
+.sql-editor-wrap :deep(.cm-selectionMatch),
 .query-editor-wrap :deep(.cm-selectionMatch) {
   background: rgba(64, 158, 255, 0.22) !important;
 }
