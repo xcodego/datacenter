@@ -26,6 +26,10 @@ type rabbitEngine struct {
 
 	pubMu      sync.Mutex
 	publishers map[string]*rabbitAMQPPublisher
+
+	mgmtOnce sync.Once
+	mgmtHTTP *http.Client
+	mgmtTr   *http.Transport
 }
 
 func newRabbitMQ(name string, ds app.DataSource) (*rabbitEngine, error) {
@@ -58,6 +62,11 @@ func (e *rabbitEngine) Type() string         { return e.ds.Type }
 func (e *rabbitEngine) Info() map[string]any { return e.info }
 func (e *rabbitEngine) Close() error {
 	e.closePublishers()
+	// 与懒初始化串行：若从未用过管理 API，Once 空跑；若正在/已经初始化，等其完成后再关空闲连接。
+	e.mgmtOnce.Do(func() {})
+	if e.mgmtTr != nil {
+		e.mgmtTr.CloseIdleConnections()
+	}
 	return nil
 }
 
@@ -128,11 +137,15 @@ func (e *rabbitEngine) mgmtBase() (string, error) {
 }
 
 func (e *rabbitEngine) mgmtClient() *http.Client {
-	httpClient := &http.Client{Timeout: 15 * time.Second}
-	if tlsCfg, err := e.ds.BuildTLSConfig(); err == nil && tlsCfg != nil {
-		httpClient.Transport = &http.Transport{TLSClientConfig: tlsCfg}
-	}
-	return httpClient
+	e.mgmtOnce.Do(func() {
+		cli := &http.Client{Timeout: 15 * time.Second}
+		if tlsCfg, err := e.ds.BuildTLSConfig(); err == nil && tlsCfg != nil {
+			e.mgmtTr = &http.Transport{TLSClientConfig: tlsCfg}
+			cli.Transport = e.mgmtTr
+		}
+		e.mgmtHTTP = cli
+	})
+	return e.mgmtHTTP
 }
 
 func (e *rabbitEngine) mgmtDo(ctx context.Context, method, apiPath string, body any) ([]byte, int, error) {

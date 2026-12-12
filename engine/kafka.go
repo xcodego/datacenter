@@ -149,13 +149,14 @@ func (e *kafkaEngine) addr() net.Addr {
 }
 
 func (e *kafkaEngine) Health(ctx context.Context) error {
-	conn, err := e.dial(ctx)
+	meta, err := e.client().Metadata(ctx, &kafka.MetadataRequest{Addr: e.addr()})
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-	_, err = conn.Brokers()
-	return err
+	if meta == nil || len(meta.Brokers) == 0 {
+		return fmt.Errorf("kafka: no brokers in metadata")
+	}
+	return nil
 }
 
 func (e *kafkaEngine) Browse(ctx context.Context, path BrowsePath) (*BrowseResult, error) {
