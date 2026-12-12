@@ -37,6 +37,11 @@ type kafkaEngine struct {
 
 	rateMu   sync.Mutex
 	ratePrev map[string]kafkaOffsetSample
+
+	trOnce   sync.Once
+	tr       *kafka.Transport
+	writerMu sync.Mutex
+	writer   *kafka.Writer
 }
 
 func newKafka(name string, ds app.DataSource) (*kafkaEngine, error) {
@@ -82,7 +87,10 @@ func newKafka(name string, ds app.DataSource) (*kafkaEngine, error) {
 func (e *kafkaEngine) Name() string         { return e.name }
 func (e *kafkaEngine) Type() string         { return e.ds.Type }
 func (e *kafkaEngine) Info() map[string]any { return e.info }
-func (e *kafkaEngine) Close() error         { return nil }
+func (e *kafkaEngine) Close() error {
+	e.invalidateProduceWriter()
+	return nil
+}
 
 func (e *kafkaEngine) dial(ctx context.Context) (*kafka.Conn, error) {
 	if len(e.brokers) == 0 {
@@ -91,42 +99,48 @@ func (e *kafkaEngine) dial(ctx context.Context) (*kafka.Conn, error) {
 	return e.dialer.DialContext(ctx, "tcp", e.brokers[0])
 }
 
-func (e *kafkaEngine) transport() *kafka.Transport {
-	// Transport 自己做 SASL；Dial 只建原始连接，避免与 Dialer.SASLMechanism 重复握手
-	raw := &net.Dialer{Timeout: 10 * time.Second, DualStack: true}
-	return &kafka.Transport{
-		TLS:  e.tls,
-		SASL: e.sasl,
-		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, err := raw.DialContext(ctx, network, address)
-			if err != nil {
-				return nil, err
-			}
-			if e.tls == nil {
-				return conn, nil
-			}
-			cfg := e.tls.Clone()
-			if cfg.ServerName == "" {
-				host, _, splitErr := net.SplitHostPort(address)
-				if splitErr == nil {
-					cfg.ServerName = host
+func (e *kafkaEngine) sharedTransport() *kafka.Transport {
+	e.trOnce.Do(func() {
+		// Transport 自己做 SASL；Dial 只建原始连接，避免与 Dialer.SASLMechanism 重复握手
+		raw := &net.Dialer{Timeout: 10 * time.Second, DualStack: true}
+		e.tr = &kafka.Transport{
+			TLS:  e.tls,
+			SASL: e.sasl,
+			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+				conn, err := raw.DialContext(ctx, network, address)
+				if err != nil {
+					return nil, err
 				}
-			}
-			tlsConn := tls.Client(conn, cfg)
-			if err := tlsConn.HandshakeContext(ctx); err != nil {
-				_ = conn.Close()
-				return nil, err
-			}
-			return tlsConn, nil
-		},
-	}
+				if e.tls == nil {
+					return conn, nil
+				}
+				cfg := e.tls.Clone()
+				if cfg.ServerName == "" {
+					host, _, splitErr := net.SplitHostPort(address)
+					if splitErr == nil {
+						cfg.ServerName = host
+					}
+				}
+				tlsConn := tls.Client(conn, cfg)
+				if err := tlsConn.HandshakeContext(ctx); err != nil {
+					_ = conn.Close()
+					return nil, err
+				}
+				return tlsConn, nil
+			},
+		}
+	})
+	return e.tr
 }
+
+// transport 兼容旧调用；统一走共享 Transport。
+func (e *kafkaEngine) transport() *kafka.Transport { return e.sharedTransport() }
 
 func (e *kafkaEngine) client() *kafka.Client {
 	return &kafka.Client{
 		Addr:      kafka.TCP(e.brokers...),
 		Timeout:   15 * time.Second,
-		Transport: e.transport(),
+		Transport: e.sharedTransport(),
 	}
 }
 
@@ -1012,25 +1026,29 @@ func (e *kafkaEngine) deleteTopic(ctx context.Context, req MutateRequest) (*Muta
 }
 
 func (e *kafkaEngine) produceMessage(ctx context.Context, req MutateRequest) (*MutateResult, error) {
-	topic := strings.TrimSpace(req.Topic)
-	if topic == "" {
-		return nil, fmt.Errorf("topic required")
-	}
-	w := &kafka.Writer{
-		Addr:      kafka.TCP(e.brokers...),
-		Topic:     topic,
-		Balancer:  &kafka.LeastBytes{},
-		Transport: e.transport(),
-	}
-	defer w.Close()
-	msg := kafka.Message{Value: []byte(req.Body)}
-	if req.Key != "" {
-		msg.Key = []byte(req.Key)
-	}
-	if err := w.WriteMessages(ctx, msg); err != nil {
+	msgs, err := buildProduceMessages(req)
+	if err != nil {
 		return nil, err
 	}
-	return &MutateResult{Affected: 1, Message: "produced"}, nil
+	var last error
+	for {
+		if err := ctx.Err(); err != nil {
+			if last != nil {
+				return nil, fmt.Errorf("%w (last produce: %v)", err, last)
+			}
+			return nil, err
+		}
+		w := e.getProduceWriter()
+		err := w.WriteMessages(ctx, msgs...)
+		if err == nil {
+			return &MutateResult{Affected: int64(len(msgs)), Message: "produced"}, nil
+		}
+		last = err
+		e.invalidateProduceWriter()
+		if err := sleepReconnect(ctx, KafkaWriterDefaultReconnectMS, nil); err != nil {
+			return nil, fmt.Errorf("%w (last produce: %v)", err, last)
+		}
+	}
 }
 
 type kafkaConfigChange struct {

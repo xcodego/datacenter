@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"datacenter/app"
@@ -22,6 +23,9 @@ type rabbitEngine struct {
 	ds   app.DataSource
 	urls []string
 	info map[string]any
+
+	pubMu      sync.Mutex
+	publishers map[string]*rabbitAMQPPublisher
 }
 
 func newRabbitMQ(name string, ds app.DataSource) (*rabbitEngine, error) {
@@ -52,7 +56,10 @@ func newRabbitMQ(name string, ds app.DataSource) (*rabbitEngine, error) {
 func (e *rabbitEngine) Name() string         { return e.name }
 func (e *rabbitEngine) Type() string         { return e.ds.Type }
 func (e *rabbitEngine) Info() map[string]any { return e.info }
-func (e *rabbitEngine) Close() error         { return nil }
+func (e *rabbitEngine) Close() error {
+	e.closePublishers()
+	return nil
+}
 
 func (e *rabbitEngine) vhost(path BrowsePath) string {
 	if strings.TrimSpace(path.VHost) != "" {
@@ -1119,106 +1126,15 @@ func (e *rabbitEngine) unbind(ctx context.Context, req MutateRequest) (*MutateRe
 }
 
 func (e *rabbitEngine) publishMessage(ctx context.Context, req MutateRequest) (*MutateResult, error) {
+	msgs, err := buildRabbitPubMessages(req)
+	if err != nil {
+		return nil, err
+	}
 	vhost := e.resolveVHost(req)
-	exchange := strings.TrimSpace(req.Exchange)
-	if exchange == "" {
-		exchange = strings.TrimSpace(req.Topic)
-	}
-	routingKey := req.Key
-	if routingKey == "" {
-		routingKey = req.Queue
-	}
-	payload := req.Body
-	props := map[string]any{}
-	if req.ContentType != "" {
-		props["content_type"] = req.ContentType
-	}
-	if len(req.Document) > 0 {
-		var wrap struct {
-			Exchange        string         `json:"exchange"`
-			RoutingKey      string         `json:"routing_key"`
-			Payload         string         `json:"payload"`
-			PayloadEncoding string         `json:"payload_encoding"`
-			Properties      map[string]any `json:"properties"`
-			ContentType     string         `json:"content_type"`
-		}
-		if err := json.Unmarshal(req.Document, &wrap); err == nil {
-			if wrap.Exchange != "" {
-				exchange = wrap.Exchange
-			}
-			if wrap.RoutingKey != "" {
-				routingKey = wrap.RoutingKey
-			}
-			if wrap.Payload != "" {
-				payload = wrap.Payload
-			}
-			if wrap.Properties != nil {
-				props = wrap.Properties
-			}
-			if wrap.ContentType != "" {
-				props["content_type"] = wrap.ContentType
-			}
-		}
-	}
-	// Publish via default exchange to queue when only queue given
-	if exchange == "" && req.Queue != "" && routingKey == "" {
-		routingKey = req.Queue
-	}
-	if exchange == "" && routingKey == "" {
-		return nil, fmt.Errorf("exchange/routing_key or queue required")
-	}
-	if _, ok := props["content_type"]; !ok {
-		props["content_type"] = "text/plain"
-	}
-
-	api := "/api/exchanges/" + mgmtPathEscape(vhost) + "/" + mgmtPathEscape(exchange) + "/publish"
-	raw, code, err := e.mgmtDo(ctx, http.MethodPost, api, map[string]any{
-		"properties":       props,
-		"routing_key":      routingKey,
-		"payload":          payload,
-		"payload_encoding": "string",
-	})
-	if err != nil {
-		// Fallback AMQP
-		return e.publishAMQP(ctx, exchange, routingKey, payload, fmt.Sprint(props["content_type"]))
-	}
-	if code >= 300 {
-		return nil, fmt.Errorf("publish failed: HTTP %d: %s", code, strings.TrimSpace(string(raw)))
-	}
-	var resp map[string]any
-	_ = json.Unmarshal(raw, &resp)
-	routed := true
-	if v, ok := resp["routed"].(bool); ok {
-		routed = v
-	}
-	msg := "published"
-	if !routed {
-		msg = "published (unrouted)"
-	}
-	return &MutateResult{Affected: 1, Message: msg, Raw: resp}, nil
-}
-
-func (e *rabbitEngine) publishAMQP(ctx context.Context, exchange, routingKey, body, contentType string) (*MutateResult, error) {
-	conn, err := e.connect()
-	if err != nil {
+	pub := e.getPublisher(vhost)
+	// broker 重启：reset + 按 1s 退避重试，直到写出成功或 ctx 取消
+	if err := pub.PublishBatchRetry(ctx, msgs, RabbitWriterDefaultReconnectMS, nil); err != nil {
 		return nil, err
 	}
-	defer conn.Close()
-	ch, err := conn.Channel()
-	if err != nil {
-		return nil, err
-	}
-	defer ch.Close()
-	if contentType == "" {
-		contentType = "text/plain"
-	}
-	pub := amqp.Publishing{
-		ContentType: contentType,
-		Body:        []byte(body),
-		Timestamp:   time.Now(),
-	}
-	if err := ch.PublishWithContext(ctx, exchange, routingKey, false, false, pub); err != nil {
-		return nil, err
-	}
-	return &MutateResult{Affected: 1, Message: "published"}, nil
+	return &MutateResult{Affected: int64(len(msgs)), Message: "published"}, nil
 }

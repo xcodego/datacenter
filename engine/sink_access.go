@@ -38,7 +38,7 @@ type ESAccess interface {
 	DataSource() app.DataSource
 }
 
-// RabbitAccess exposes RabbitMQ engine internals for SINK.
+// RabbitAccess exposes RabbitMQ engine internals for SINK / Lua consume.
 type RabbitAccess interface {
 	Engine
 	DataSource() app.DataSource
@@ -47,6 +47,22 @@ type RabbitAccess interface {
 	ExchangeExists(ctx context.Context, exchange string) (bool, error)
 	// OpenChannel 连接配置的 vhost 并打开 channel；调用方负责关闭 conn。
 	OpenChannel() (*amqp.Connection, *amqp.Channel, error)
+	ConsumeQueue(
+		ctx context.Context,
+		opts RabbitConsumeOpts,
+		onMsg func(msg RabbitConsumeMessage, idx int64) (ack bool, err error),
+		waitRetry func() error,
+		waitIdle func() error,
+		stopped func() bool,
+	) (acked int64, err error)
+	ConsumeQueueBatch(
+		ctx context.Context,
+		opts RabbitConsumeOpts,
+		onBatch func(msgs []RabbitConsumeMessage, batchIdx int64) (ack bool, err error),
+		waitRetry func() error,
+		waitIdle func() error,
+		stopped func() bool,
+	) (acked int64, err error)
 }
 
 func AsMongoAccess(e Engine) (MongoAccess, bool) {

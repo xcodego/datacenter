@@ -290,7 +290,11 @@ report(data.items)</pre>
               <tr><td><code>engine.browse(name, path)</code></td><td><code>name</code>: 引擎名；<code>path</code>: <code>BrowsePath</code> table（可省）</td><td><code>{ nodes = { { id, name, kind, leaf, meta }, ... } }</code></td></tr>
               <tr><td><code>engine.query(name, req)</code></td><td><code>name</code>: 引擎名；<code>req</code>: SQL 字符串或 <code>QueryRequest</code> table</td><td><code>{ columns, rows, docs, raw, limit, offset, has_more, message }</code></td></tr>
               <tr><td><code>engine.mutate(name, req)</code></td><td><code>name</code>: 引擎名；<code>req</code>: SQL 字符串或 <code>MutateRequest</code> table</td><td><code>{ affected, message, raw }</code></td></tr>
+              <tr><td><code>engine.kafka_writer(name [, opts])</code></td><td><code>name</code>: kafka 引擎名；<code>opts</code> 可选 <code>batch_size</code>/<code>batch_ms</code>/<code>batch_bytes</code>/<code>reconnect_ms</code>（默认 5000 / 1000 / 10MiB / 1000）</td><td>脚本级 Writer；失败固定间隔重连；<code>close</code> 只 flush 一次</td></tr>
+              <tr><td><code>engine.rabbit_writer(name [, opts])</code></td><td><code>name</code>: rabbitmq 引擎名；<code>opts</code> 可选 <code>batch_size</code>/<code>batch_ms</code>/<code>reconnect_ms</code>/<code>vhost</code>（默认 5000 / 1000 / 1000 / 引擎 vhost）</td><td>脚本级 Writer；本地攒批 + Confirm + 断线重连；脚本结束自动 flush</td></tr>
               <tr><td><code>engine.stream(name, sql, opts, fn)</code></td><td><code>name</code>: SQL 引擎名；<code>sql</code>: SELECT 语句；<code>opts</code>: <code>{ cursor = "id", batch = 2000 }</code>（<code>cursor</code> 必填）；<code>fn(row, idx)</code>: 逐行回调，放在最后</td><td>已读取总行数（<code>number</code>），回调返回 <code>false</code> 可提前停止</td></tr>
+              <tr><td><code>engine.consume(name, opts, fn)</code></td><td><code>name</code>: <strong>kafka</strong> 或 <strong>rabbitmq</strong> 引擎名；<code>opts</code> 按引擎分表（见下方）；<code>fn(msg, idx)</code>: 逐条回调（自带常驻循环，勿再写 <code>loop</code>）</td><td>已 Commit/ACK 成功条数；回调 <code>true</code> 确认，<code>false</code> 则 <code>retry_ms</code> 后重试本条</td></tr>
+              <tr><td><code>engine.consume_batch(name, opts, fn)</code></td><td><code>name</code>: kafka / rabbitmq；<code>opts</code> 含 <code>batch_max</code>/<code>batch_ms</code> 等（见下方）；<code>fn(msgs, batch_idx)</code>: 整批回调</td><td>已确认<strong>消息</strong>条数；<code>true</code> 整批提交/ACK，<code>false</code> 整批重试；多 <code>readers</code> 各攒各的</td></tr>
             </tbody>
           </table>
 
@@ -346,6 +350,66 @@ report(data.items)</pre>
               <tr><td><code>batch</code></td><td>否</td><td><code>2000</code></td><td>每批拉取行数，最大 <code>20000</code></td></tr>
             </tbody>
           </table>
+
+          <h4>engine.consume / consume_batch 共用语义</h4>
+          <p>签名：<code>engine.consume(name, opts, fn)</code> / <code>engine.consume_batch(name, opts, fn)</code>。支持 <strong>Kafka</strong> 与 <strong>RabbitMQ</strong>。自带常驻循环，勿再写 <code>function loop()</code>。回调 <code>true</code>=确认，<code>false</code>=不确认并 <code>retry_ms</code> 后重试。多 <code>readers</code> 各拉各的 / 各攒各的；Lua 回调加锁串行。</p>
+
+          <h4>Kafka：consume opts</h4>
+          <p>未列出的键忽略；数值类 <code>&lt;= 0</code> 回落默认（<code>commit_interval_ms</code> 的 <code>0</code> 表示关闭按时间合批）。</p>
+          <table class="help-table">
+            <thead>
+              <tr><th>字段</th><th>类型</th><th>必填</th><th>默认值</th><th>含义</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>topic</code></td><td>string</td><td>是</td><td>无</td><td>要消费的 Topic 名称；空则报错</td></tr>
+              <tr><td><code>group_id</code></td><td>string</td><td>是</td><td>无</td><td>消费组 ID；分区分配与位点持久化；同组多实例分担分区</td></tr>
+              <tr><td><code>offset</code></td><td>number</td><td>否</td><td>最早</td><td>仅该组对应分区<strong>无已提交位点</strong>时生效：未传/<code>&gt;=0</code>=最早，<code>&lt;0</code>=最新；已有位点则忽略。不是绝对位移</td></tr>
+              <tr><td><code>retry_ms</code></td><td>number</td><td>否</td><td><code>1000</code></td><td>回调返回 <code>false</code> 后重试同一条前的等待毫秒</td></tr>
+              <tr><td><code>idle_ms</code></td><td>number</td><td>否</td><td><code>500</code></td><td>暂无消息时的空闲等待毫秒</td></tr>
+              <tr><td><code>min_bytes</code></td><td>number</td><td>否</td><td><code>1</code></td><td>Fetch <code>MinBytes</code>；<code>1</code> 表示 1 字节消息也会尽快返回</td></tr>
+              <tr><td><code>max_bytes</code></td><td>number</td><td>否</td><td><code>10000000</code></td><td>Fetch <code>MaxBytes</code>（约 10MB）</td></tr>
+              <tr><td><code>max_wait_ms</code></td><td>number</td><td>否</td><td><code>500</code></td><td>Fetch <code>MaxWait</code>：为凑齐 <code>min_bytes</code> 最多等待的毫秒</td></tr>
+              <tr><td><code>commit_batch_size</code></td><td>number</td><td>否</td><td><code>1</code></td><td>位点合批：回调 <code>true</code> 攒够该条数后一次性提交；<code>1</code>=每条立即提交；每个 Reader 各自合批</td></tr>
+              <tr><td><code>commit_interval_ms</code></td><td>number</td><td>否</td><td><code>0</code></td><td>位点合批时间窗：有 pending 时距首条超过该毫秒则刷出；<code>0</code>=不按时间合批。与 <code>commit_batch_size</code> 先到先刷</td></tr>
+              <tr><td><code>readers</code></td><td>number</td><td>否</td><td><code>1</code></td><td>同消费组并行 Reader 数（最大 <code>64</code>）。多 Reader 并行 Fetch，分区由组再均衡；Lua 回调加锁串行</td></tr>
+            </tbody>
+          </table>
+          <p>回调 <code>fn(msg, idx)</code>：<code>msg</code> 含 <code>partition</code> / <code>offset</code> / <code>key</code> / <code>value</code> / <code>time</code>；返回 <code>true</code> 纳入合批；停止前 flush pending。</p>
+
+          <h4>RabbitMQ：consume opts</h4>
+          <p>断线按固定 <code>reconnect_ms</code>（默认 1s，不退避）重连；缺 exchange/queue 时按固定默认自动创建并 Bind（建队参数不可配置）。语义为 <strong>at-least-once</strong>。</p>
+          <table class="help-table">
+            <thead>
+              <tr><th>字段</th><th>类型</th><th>必填</th><th>默认值</th><th>含义</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>queue</code></td><td>string</td><td>是</td><td>无</td><td>队列名；空则报错</td></tr>
+              <tr><td><code>exchange</code></td><td>string</td><td>是</td><td>无</td><td>交换机名；不存在则自动建（topic/durable）并 Bind</td></tr>
+              <tr><td><code>routing_key</code></td><td>string</td><td>否</td><td><code>""</code></td><td>绑定路由键</td></tr>
+              <tr><td><code>vhost</code> / <code>database</code></td><td>string</td><td>否</td><td>数据源或 <code>/</code></td><td>vhost（<code>vhost</code> 优先）</td></tr>
+              <tr><td><code>prefetch</code></td><td>number</td><td>否</td><td><code>10</code>（batch 默认 <code>batch_max</code>）</td><td>channel QoS prefetch</td></tr>
+              <tr><td><code>reconnect_ms</code></td><td>number</td><td>否</td><td><code>1000</code></td><td>断线重连固定间隔（毫秒），不退避</td></tr>
+              <tr><td><code>retry_ms</code></td><td>number</td><td>否</td><td><code>1000</code></td><td>回调 <code>false</code> 后重试间隔</td></tr>
+              <tr><td><code>idle_ms</code></td><td>number</td><td>否</td><td><code>500</code></td><td>暂无消息时空闲等待</td></tr>
+              <tr><td><code>readers</code></td><td>number</td><td>否</td><td><code>1</code></td><td>并行 consumer（最大 64）；各独立 channel，各拉各的</td></tr>
+            </tbody>
+          </table>
+          <p>自动建资源固定参数：Queue <code>durable=true</code> / 非 autoDelete / 非 exclusive；Exchange <code>type=topic</code> / durable。每次建连/重连都会 ensure + Bind。</p>
+          <p>回调 <code>fn(msg, idx)</code>：<code>msg</code> 含 <code>exchange</code>、<code>routing_key</code>/<code>key</code>、<code>value</code>/<code>body</code>、<code>content_type</code>、<code>redelivered</code>、<code>time</code>。返回 <code>true</code> ACK；停止时未 ACK 会 <code>Nack(requeue=true)</code>（连接仍可用时）。</p>
+
+          <h4>engine.consume_batch 额外字段（Kafka / RabbitMQ）</h4>
+          <p>先攒批再整批回调/确认。Kafka 复用上方 Kafka opts（忽略 commit_*）；RabbitMQ 复用上方 Rabbit opts。多 <code>readers</code> <strong>各攒各的</strong>。</p>
+          <table class="help-table">
+            <thead>
+              <tr><th>字段</th><th>类型</th><th>必填</th><th>默认值</th><th>含义</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>batch_max</code></td><td>number</td><td>否</td><td><code>100</code></td><td>一批最多攒几条（上限 10000）</td></tr>
+              <tr><td><code>batch_ms</code></td><td>number</td><td>否</td><td><code>1000</code></td><td>距本批首条最多等待毫秒；超时有多少交多少</td></tr>
+              <tr><td><code>readers</code></td><td>number</td><td>否</td><td><code>1</code></td><td>并行 Reader；<strong>各攒各的</strong>，不跨 Reader 拼批</td></tr>
+            </tbody>
+          </table>
+          <p>回调 <code>fn(msgs, batch_idx)</code>：返回 <code>true</code> 整批 Commit/ACK，<code>false</code> 整批 <code>retry_ms</code> 后重试。攒批中停止：未交付批次不回调；RabbitMQ 对已 Fetch 未 ACK 的 requeue。</p>
 
           <h4>BrowsePath 字段速查</h4>
           <ul>
@@ -656,13 +720,39 @@ engine.mutate("es", { op = "delete", index = "app_logs", doc_id = "log-1001" })
 report(topics.nodes)</pre>
 
           <h4>Create / Produce（发送消息）</h4>
+          <p>mutate produce 复用引擎级 Writer（默认攒批 5000 / 1000ms / 10MiB，同步 ACK）。高吞吐请用下方 <code>kafka_writer</code>。</p>
           <pre class="help-code">local r = engine.mutate("kafka", {
   op = "produce",
   topic = "order_events",
   key = "order-1001",
   body = json.encode({ event = "paid", order_id = 1001, ts = os.time() }),
 })
-print("发送结果:", r.affected, r.message)</pre>
+print("发送结果:", r.affected, r.message)
+
+-- 批量（document 数组，可跨 topic）
+engine.mutate("kafka", {
+  op = "produce",
+  document = {
+    { topic = "t1", body = "a" },
+    { topic = "t2", key = "k", body = "b" },
+  },
+})</pre>
+
+          <h4>高效写出：engine.kafka_writer（脚本级异步 Writer）</h4>
+          <p>生命周期跟脚本；连续 <code>write</code> 按攒批合批；失败固定 <code>reconnect_ms</code> 重连。关闭时只 flush 一次，发不出也退出。</p>
+          <pre class="help-code">local w = engine.kafka_writer("kafka", {
+  batch_size = 5000,
+  batch_ms = 1000,
+  batch_bytes = 10 * 1024 * 1024,
+  reconnect_ms = 1000,
+})
+w:write({ topic = "order_events", key = "k1", body = json.encode({ ok = true }) })
+w:write({
+  { topic = "t1", body = "a" },
+  { topic = "t2", body = "b" },
+})
+w:flush() -- 可选；强制刷出后仍可继续 write
+-- w:close() 可选；脚本结束也会自动 close（只试一次 flush）</pre>
 
           <h4>Read（方式 1：按分区与 offset 读取，不提交位点）</h4>
           <p><code>offset = 0</code> 从最早开始，<code>offset &lt; 0</code> 从最新开始，<code>offset &gt; 0</code> 从指定绝对 offset 开始。</p>
@@ -674,28 +764,56 @@ print("发送结果:", r.affected, r.message)</pre>
 })
 report(res)</pre>
 
-          <h4>Consume（方式 2：按消费组 group_id 消费并自动提交 offset）</h4>
-          <p>传入 <code>group_id</code> 后按 Kafka Consumer Group 消费全部分区并自动提交位点，配合 <code>function loop()</code> 与 <code>sleep</code> 持续消费（点击「停止」优雅退出）。</p>
-          <pre class="help-code">local total = 0
+          <h4>Consume（方式 2：engine.query + group_id，拉一批并自动提交）</h4>
+          <p>传入 <code>group_id</code> 后按消费组拉取并<strong>立即自动提交</strong>位点（单次最多约 8 秒）。持续消费且需按处理结果决定是否提交时，请用下方方式 3。</p>
+          <pre class="help-code">local res = engine.query("kafka", {
+  topic = "order_events",
+  group_id = "lua_worker_group",
+  limit = 50,
+})
+report(res)</pre>
 
-function loop()
-  local res = engine.query("kafka", {
-    topic = "order_events",
-    group_id = "lua_worker_group",
-    limit = 50,
-  })
-  local rows = res.rows or {}
-  if #rows > 0 then
-    total = total + #rows
-    for _, r in ipairs(rows) do
-      -- 列顺序: [1]=partition, [2]=offset, [3]=key, [4]=value, [5]=time
-      print(string.format("p=%s off=%s key=%s val=%s", r[1], r[2], r[3], r[4]))
-    end
-    report({ consumed_total = total, last_batch = #rows, time = os.date("%H:%M:%S") })
-  else
-    sleep(500)
-  end
-end</pre>
+          <h4>Consume（方式 3：engine.consume，持续消费 + 回调决定提交）</h4>
+          <p>自带常驻循环，写在顶层即可，<strong>不要</strong>再定义 <code>function loop()</code>。完整字段说明见「Engine 通用 API」→ Kafka consume opts。</p>
+          <pre class="help-code">local n = engine.consume("kafka", {
+  topic = "order_events",        -- 必填
+  group_id = "lua_worker_group", -- 必填
+  offset = -1,                   -- 可选：仅无位点时从最新开始
+  retry_ms = 1000,               -- 可选：false 后重试间隔
+  idle_ms = 500,                 -- 可选：无消息空闲等待
+  min_bytes = 1,                 -- 可选：Fetch MinBytes
+  max_bytes = 10000000,          -- 可选：Fetch MaxBytes
+  max_wait_ms = 500,             -- 可选：Fetch MaxWait
+  commit_batch_size = 50,        -- 可选：满 N 条 true 再提交位点
+  commit_interval_ms = 1000,     -- 可选：pending 满该毫秒也提交
+  readers = 4,                   -- 可选：同组并行 Reader 数
+}, function(msg, idx)
+  -- msg: partition / offset / key / value / time(RFC3339)
+  print(string.format("#%d p=%s off=%s key=%s val=%s", idx, msg.partition, msg.offset, msg.key, msg.value))
+  local ok = pcall(function()
+    -- 业务处理
+  end)
+  report({ idx = idx, ok = ok, time = os.date("%H:%M:%S") })
+  return ok -- true 纳入合批；false 则 retry_ms 后重试本条
+end)
+print("committed:", n)</pre>
+
+          <h4>Consume（方式 4：engine.consume_batch，攒批处理 + 整批提交）</h4>
+          <p>按 <code>batch_max</code> / <code>batch_ms</code> 先攒一批再回调。多 <code>readers</code> 时<strong>各攒各的</strong>。完整字段见「Engine 通用 API」→ consume_batch 额外字段。</p>
+          <pre class="help-code">local n = engine.consume_batch("kafka", {
+  topic = "order_events",
+  group_id = "lua_batch_worker",
+  batch_max = 200,   -- 最多攒 200 条
+  batch_ms = 2000,   -- 最多攒 2s
+  readers = 2,       -- 两个 Reader 各攒各的
+}, function(msgs, batch_idx)
+  print("batch", batch_idx, "size", #msgs)
+  local ok = pcall(function()
+    -- 整批业务处理
+  end)
+  return ok -- true 整批提交；false 整批 retry_ms 后重试
+end)
+print("committed:", n)</pre>
 
           <h4>Update / Delete（Topic 与消费组管理）</h4>
           <pre class="help-code">-- 创建 Topic
@@ -720,6 +838,7 @@ engine.mutate("kafka", { op = "delete_consumer_group", group_id = "old_group" })
 report(queues.nodes)</pre>
 
           <h4>Create / Publish（发布消息）</h4>
+          <p>mutate publish 走引擎级长寿命 AMQP + Confirm（按 vhost 复用）。高吞吐请用下方 <code>rabbit_writer</code>。</p>
           <pre class="help-code">-- 直接发送到指定队列（默认交换机 exchange=""）
 engine.mutate("rabbitmq", {
   op = "publish",
@@ -736,7 +855,31 @@ engine.mutate("rabbitmq", {
   key = "order.paid",
   body = json.encode({ order_id = 1001 }),
   content_type = "application/json",
+})
+
+-- 批量 document
+engine.mutate("rabbitmq", {
+  op = "publish",
+  document = {
+    { exchange = "ex", key = "a", body = "1" },
+    { queue = "demo_queue", body = "2" },
+  },
 })</pre>
+
+          <h4>高效写出：engine.rabbit_writer（脚本级攒批 Writer）</h4>
+          <p>本地按 <code>batch_size</code>/<code>batch_ms</code> 攒批后 AMQP Confirm；写出失败按 <code>reconnect_ms</code> 重连重试（broker 重启后可继续写）；脚本结束 / 停止前自动 flush+close。</p>
+          <pre class="help-code">local w = engine.rabbit_writer("rabbitmq", {
+  batch_size = 5000,
+  batch_ms = 1000,
+  reconnect_ms = 1000,
+})
+w:write({ exchange = "events_ex", key = "order.paid", body = json.encode({ ok = true }) })
+w:write({
+  { exchange = "ex", key = "a", body = "1" },
+  { queue = "demo_queue", body = "2" },
+})
+w:flush()
+-- w:close() 可选；脚本结束也会自动 close</pre>
 
           <h4>Read（方式 1：预览队列消息，不消费 / 自动 requeue）</h4>
           <pre class="help-code">local res = engine.query("rabbitmq", {
@@ -746,27 +889,52 @@ engine.mutate("rabbitmq", {
 -- 列顺序: [1]=exchange, [2]=routing_key, [3]=body, [4]=content_type, [5]=message_count, [6]=redelivered
 report(res)</pre>
 
-          <h4>Consume（方式 2：消费并 ACK，传入 command = "consume" 或 "ack"）</h4>
-          <p>拉取消息并执行 ACK（从队列中移除）；结合 <code>function loop()</code> 与 <code>sleep</code> 持续消费，点击「停止」优雅退出。</p>
-          <pre class="help-code">local total = 0
+          <h4>Consume（方式 2：query 拉一批并 ACK，command = "consume" / "ack"）</h4>
+          <p>单次拉取并 ACK。持续消费且需按回调决定是否确认、断线自动重连时，请用下方方式 3 / 4。</p>
+          <pre class="help-code">local res = engine.query("rabbitmq", {
+  queue = "demo_queue",
+  command = "consume", -- 也支持 "ack"
+  limit = 50,
+})
+report(res)</pre>
 
-function loop()
-  local res = engine.query("rabbitmq", {
-    queue = "demo_queue",
-    command = "consume", -- 也支持 "ack"
-    limit = 50,          -- 每次最多消费条数
-  })
-  local rows = res.rows or {}
-  if #rows > 0 then
-    total = total + #rows
-    for _, r in ipairs(rows) do
-      print(string.format("rk=%s body=%s", r[2], r[3]))
-    end
-    report({ consumed_total = total, last_batch = #rows, time = os.date("%H:%M:%S") })
-  else
-    sleep(500)
-  end
-end</pre>
+          <h4>Consume（方式 3：engine.consume，持续消费 + 回调 ACK + 自动重连）</h4>
+          <p>自带常驻循环，写在顶层即可，<strong>不要</strong>再定义 <code>function loop()</code>。<code>queue</code>/<code>exchange</code> 必填；缺则按固定默认自动创建并 Bind。断线固定 1s 重连（可改 <code>reconnect_ms</code>）。完整字段见「Engine 通用 API」→ RabbitMQ consume opts。</p>
+          <pre class="help-code">local n = engine.consume("rabbitmq", {
+  queue = "orders",
+  exchange = "orders_ex",     -- 必填；不存在则自动建 topic/durable 并 Bind
+  routing_key = "order.*",    -- 可选
+  prefetch = 20,
+  readers = 2,
+  reconnect_ms = 1000,
+}, function(msg, idx)
+  -- msg: exchange / routing_key / key / value / body / content_type / redelivered / time
+  print(msg.routing_key, msg.value)
+  local ok = pcall(function()
+    -- 业务处理
+  end)
+  report({ idx = idx, ok = ok, time = os.date("%H:%M:%S") })
+  return ok -- true ACK；false 则 retry_ms 后重试本条
+end)
+print("acked:", n)</pre>
+
+          <h4>Consume（方式 4：engine.consume_batch，攒批处理 + 整批 ACK）</h4>
+          <p>按 <code>batch_max</code> / <code>batch_ms</code> 先攒一批再回调。多 <code>readers</code> 时<strong>各攒各的</strong>。broker 重启后自动重连继续消费。</p>
+          <pre class="help-code">local n = engine.consume_batch("rabbitmq", {
+  queue = "orders",
+  exchange = "orders_ex",
+  routing_key = "order.*",
+  batch_max = 100,
+  batch_ms = 1000,
+  readers = 2,
+}, function(msgs, batch_idx)
+  print("batch", batch_idx, "size", #msgs)
+  local ok = pcall(function()
+    -- 整批业务处理
+  end)
+  return ok -- true 整批 ACK；false 整批 retry_ms 后重试
+end)
+print("acked:", n)</pre>
 
           <h4>Update / Delete（队列、交换机与绑定管理）</h4>
           <pre class="help-code">-- 创建队列 / 交换机

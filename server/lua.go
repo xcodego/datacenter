@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"datacenter/engine"
@@ -154,8 +155,9 @@ func runLuaTaskScript(
 	// 注入高效 json 模块（基于 goccy/go-json）
 	openJSONLib(L)
 
-	// 注入引擎读写模块 engine
-	openEngineLib(L, ctx, reg)
+	// 注入引擎读写模块 engine；脚本结束前 flush/close 所有 kafka_writer
+	cleanupWriters := openEngineLib(L, ctx, stopCh, isStopped, reg)
+	defer cleanupWriters()
 
 	if err := L.DoString(code); err != nil {
 		if ctx.Err() != nil {
@@ -235,8 +237,28 @@ func openJSONLib(L *lua.LState) {
 	L.SetGlobal("json", mod)
 }
 
-func openEngineLib(L *lua.LState, ctx context.Context, reg *engine.Registry) {
+func openEngineLib(L *lua.LState, ctx context.Context, stopCh <-chan struct{}, isStopped func() bool, reg *engine.Registry) (cleanup func()) {
 	mod := L.NewTable()
+	registerKafkaWriterType(L)
+	registerRabbitWriterType(L)
+
+	var (
+		scriptWritersMu    sync.Mutex
+		scriptKafkaWriters []*engine.ScriptKafkaWriter
+		scriptRabbitWriters []*engine.ScriptRabbitWriter
+	)
+	cleanup = func() {
+		scriptWritersMu.Lock()
+		defer scriptWritersMu.Unlock()
+		for _, w := range scriptKafkaWriters {
+			_ = w.Close()
+		}
+		for _, w := range scriptRabbitWriters {
+			_ = w.Close()
+		}
+		scriptKafkaWriters = nil
+		scriptRabbitWriters = nil
+	}
 
 	mod.RawSetString("list", L.NewFunction(func(L *lua.LState) int {
 		if reg == nil {
@@ -343,6 +365,56 @@ func openEngineLib(L *lua.LState, ctx context.Context, reg *engine.Registry) {
 		return 1
 	}))
 
+	mod.RawSetString("kafka_writer", L.NewFunction(func(L *lua.LState) int {
+		name := L.CheckString(1)
+		eng, ok := reg.Get(name)
+		if !ok {
+			L.RaiseError("engine.kafka_writer: 未找到引擎 %q", name)
+			return 0
+		}
+		ka, ok := engine.AsKafkaAccess(eng)
+		if !ok {
+			L.RaiseError("engine.kafka_writer: 引擎 %q 不是 kafka（type=%s）", name, eng.Type())
+			return 0
+		}
+		optsTbl := L.OptTable(2, nil)
+		opts := luaKafkaWriterOpts(optsTbl)
+		w, err := engine.NewScriptKafkaWriter(ka, opts)
+		if err != nil {
+			L.RaiseError("engine.kafka_writer(%s): %v", name, err)
+			return 0
+		}
+		scriptWritersMu.Lock()
+		scriptKafkaWriters = append(scriptKafkaWriters, w)
+		scriptWritersMu.Unlock()
+		return pushKafkaWriter(L, w)
+	}))
+
+	mod.RawSetString("rabbit_writer", L.NewFunction(func(L *lua.LState) int {
+		name := L.CheckString(1)
+		eng, ok := reg.Get(name)
+		if !ok {
+			L.RaiseError("engine.rabbit_writer: 未找到引擎 %q", name)
+			return 0
+		}
+		ra, ok := engine.AsRabbitAccess(eng)
+		if !ok {
+			L.RaiseError("engine.rabbit_writer: 引擎 %q 不是 rabbitmq（type=%s）", name, eng.Type())
+			return 0
+		}
+		optsTbl := L.OptTable(2, nil)
+		opts := luaRabbitWriterOpts(optsTbl)
+		w, err := engine.NewScriptRabbitWriter(ra, opts)
+		if err != nil {
+			L.RaiseError("engine.rabbit_writer(%s): %v", name, err)
+			return 0
+		}
+		scriptWritersMu.Lock()
+		scriptRabbitWriters = append(scriptRabbitWriters, w)
+		scriptWritersMu.Unlock()
+		return pushRabbitWriter(L, w)
+	}))
+
 	mod.RawSetString("stream", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)
 		sqlText := strings.TrimRight(strings.TrimSpace(L.CheckString(2)), "; \t\r\n")
@@ -423,7 +495,352 @@ func openEngineLib(L *lua.LState, ctx context.Context, reg *engine.Registry) {
 		return 1
 	}))
 
+	stoppedFn := func() bool {
+		if isStopped != nil && isStopped() {
+			return true
+		}
+		return ctx.Err() != nil
+	}
+	waitWithStop := func(d time.Duration) error {
+		if stoppedFn() {
+			return engine.ErrKafkaConsumeStopped
+		}
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		if stopCh != nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-stopCh:
+				return engine.ErrKafkaConsumeStopped
+			case <-timer.C:
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return nil
+		}
+	}
+	luaOptInt := func(optsTbl *lua.LTable, key string) int {
+		if n, ok := optsTbl.RawGetString(key).(lua.LNumber); ok {
+			return int(n)
+		}
+		return 0
+	}
+	luaOptBool := func(L *lua.LState, cb *lua.LFunction, ret lua.LValue) bool {
+		_ = L
+		_ = cb
+		return ret != lua.LFalse
+	}
+
+	// engine.consume(name, opts, fn)：Kafka / RabbitMQ 持续消费。
+	mod.RawSetString("consume", L.NewFunction(func(L *lua.LState) int {
+		name := L.CheckString(1)
+		optsTbl := L.CheckTable(2)
+		cb := L.CheckFunction(3)
+		eng, ok := reg.Get(name)
+		if !ok {
+			L.RaiseError("engine.consume: 未找到引擎 %q", name)
+			return 0
+		}
+		typ := strings.ToLower(eng.Type())
+		switch typ {
+		case "kafka":
+			ka, ok := engine.AsKafkaAccess(eng)
+			if !ok {
+				L.RaiseError("engine.consume: 引擎 %q 不是 Kafka", name)
+				return 0
+			}
+			topic := strings.TrimSpace(lua.LVAsString(optsTbl.RawGetString("topic")))
+			groupID := strings.TrimSpace(lua.LVAsString(optsTbl.RawGetString("group_id")))
+			if topic == "" {
+				L.RaiseError("engine.consume: topic 不能为空")
+				return 0
+			}
+			if groupID == "" {
+				L.RaiseError("engine.consume: group_id 不能为空")
+				return 0
+			}
+			copts := engine.KafkaConsumeOpts{Topic: topic, GroupID: groupID}
+			copts.StartOffset = -2
+			if n, ok := optsTbl.RawGetString("offset").(lua.LNumber); ok && float64(n) < 0 {
+				copts.StartOffset = -1
+			}
+			copts.RetryMS = luaOptInt(optsTbl, "retry_ms")
+			copts.IdleMS = luaOptInt(optsTbl, "idle_ms")
+			copts.MinBytes = luaOptInt(optsTbl, "min_bytes")
+			copts.MaxBytes = luaOptInt(optsTbl, "max_bytes")
+			copts.MaxWaitMS = luaOptInt(optsTbl, "max_wait_ms")
+			copts.CommitBatchSize = luaOptInt(optsTbl, "commit_batch_size")
+			copts.CommitIntervalMS = luaOptInt(optsTbl, "commit_interval_ms")
+			copts.Readers = luaOptInt(optsTbl, "readers")
+			copts.Normalize()
+			count, err := ka.ConsumeGroup(ctx, copts,
+				func(msg engine.KafkaConsumeMessage, idx int64) (bool, error) {
+					msgTbl := L.NewTable()
+					msgTbl.RawSetString("partition", lua.LNumber(msg.Partition))
+					msgTbl.RawSetString("offset", lua.LNumber(msg.Offset))
+					msgTbl.RawSetString("key", lua.LString(msg.Key))
+					msgTbl.RawSetString("value", lua.LString(msg.Value))
+					msgTbl.RawSetString("time", lua.LString(msg.Time.Format(time.RFC3339)))
+					if err := L.CallByParam(lua.P{Fn: cb, NRet: 1, Protect: true}, msgTbl, lua.LNumber(idx)); err != nil {
+						return false, err
+					}
+					ret := L.Get(-1)
+					L.Pop(1)
+					return luaOptBool(L, cb, ret), nil
+				},
+				func() error { return waitWithStop(time.Duration(copts.RetryMS) * time.Millisecond) },
+				func() error { return waitWithStop(time.Duration(copts.IdleMS) * time.Millisecond) },
+				stoppedFn,
+			)
+			if err != nil {
+				if ctx.Err() != nil {
+					L.RaiseError("已取消")
+					return 0
+				}
+				L.RaiseError("engine.consume(%s): %v", name, err)
+				return 0
+			}
+			L.Push(lua.LNumber(count))
+			return 1
+
+		case "rabbitmq":
+			ra, ok := engine.AsRabbitAccess(eng)
+			if !ok {
+				L.RaiseError("engine.consume: 引擎 %q 不是 RabbitMQ", name)
+				return 0
+			}
+			queue := strings.TrimSpace(lua.LVAsString(optsTbl.RawGetString("queue")))
+			exchange := strings.TrimSpace(lua.LVAsString(optsTbl.RawGetString("exchange")))
+			if queue == "" {
+				L.RaiseError("engine.consume: queue 不能为空")
+				return 0
+			}
+			if exchange == "" {
+				L.RaiseError("engine.consume: exchange 不能为空")
+				return 0
+			}
+			ropts := engine.RabbitConsumeOpts{
+				Queue:       queue,
+				Exchange:    exchange,
+				RoutingKey:  lua.LVAsString(optsTbl.RawGetString("routing_key")),
+				RetryMS:     luaOptInt(optsTbl, "retry_ms"),
+				IdleMS:      luaOptInt(optsTbl, "idle_ms"),
+				Readers:     luaOptInt(optsTbl, "readers"),
+				Prefetch:    luaOptInt(optsTbl, "prefetch"),
+				ReconnectMS: luaOptInt(optsTbl, "reconnect_ms"),
+			}
+			vhost := strings.TrimSpace(lua.LVAsString(optsTbl.RawGetString("vhost")))
+			if vhost == "" {
+				vhost = strings.TrimSpace(lua.LVAsString(optsTbl.RawGetString("database")))
+			}
+			if vhost == "" {
+				vhost = ra.VHost()
+			}
+			ropts.VHost = vhost
+			ropts.Normalize()
+			count, err := ra.ConsumeQueue(ctx, ropts,
+				func(msg engine.RabbitConsumeMessage, idx int64) (bool, error) {
+					msgTbl := rabbitMsgToLua(L, msg)
+					if err := L.CallByParam(lua.P{Fn: cb, NRet: 1, Protect: true}, msgTbl, lua.LNumber(idx)); err != nil {
+						return false, err
+					}
+					ret := L.Get(-1)
+					L.Pop(1)
+					return luaOptBool(L, cb, ret), nil
+				},
+				func() error { return waitWithStop(time.Duration(ropts.RetryMS) * time.Millisecond) },
+				func() error { return waitWithStop(time.Duration(ropts.IdleMS) * time.Millisecond) },
+				stoppedFn,
+			)
+			if err != nil {
+				if ctx.Err() != nil {
+					L.RaiseError("已取消")
+					return 0
+				}
+				L.RaiseError("engine.consume(%s): %v", name, err)
+				return 0
+			}
+			L.Push(lua.LNumber(count))
+			return 1
+
+		default:
+			L.RaiseError("engine.consume: 引擎类型 %q 不支持（仅 kafka / rabbitmq）", eng.Type())
+			return 0
+		}
+	}))
+
+	// engine.consume_batch(name, opts, fn)：Kafka / RabbitMQ 攒批消费。
+	mod.RawSetString("consume_batch", L.NewFunction(func(L *lua.LState) int {
+		name := L.CheckString(1)
+		optsTbl := L.CheckTable(2)
+		cb := L.CheckFunction(3)
+		eng, ok := reg.Get(name)
+		if !ok {
+			L.RaiseError("engine.consume_batch: 未找到引擎 %q", name)
+			return 0
+		}
+		typ := strings.ToLower(eng.Type())
+		switch typ {
+		case "kafka":
+			ka, ok := engine.AsKafkaAccess(eng)
+			if !ok {
+				L.RaiseError("engine.consume_batch: 引擎 %q 不是 Kafka", name)
+				return 0
+			}
+			topic := strings.TrimSpace(lua.LVAsString(optsTbl.RawGetString("topic")))
+			groupID := strings.TrimSpace(lua.LVAsString(optsTbl.RawGetString("group_id")))
+			if topic == "" {
+				L.RaiseError("engine.consume_batch: topic 不能为空")
+				return 0
+			}
+			if groupID == "" {
+				L.RaiseError("engine.consume_batch: group_id 不能为空")
+				return 0
+			}
+			copts := engine.KafkaConsumeOpts{Topic: topic, GroupID: groupID}
+			copts.StartOffset = -2
+			if n, ok := optsTbl.RawGetString("offset").(lua.LNumber); ok && float64(n) < 0 {
+				copts.StartOffset = -1
+			}
+			copts.RetryMS = luaOptInt(optsTbl, "retry_ms")
+			copts.IdleMS = luaOptInt(optsTbl, "idle_ms")
+			copts.MinBytes = luaOptInt(optsTbl, "min_bytes")
+			copts.MaxBytes = luaOptInt(optsTbl, "max_bytes")
+			copts.MaxWaitMS = luaOptInt(optsTbl, "max_wait_ms")
+			copts.Readers = luaOptInt(optsTbl, "readers")
+			copts.BatchMax = luaOptInt(optsTbl, "batch_max")
+			copts.BatchMS = luaOptInt(optsTbl, "batch_ms")
+			copts.Normalize()
+			count, err := ka.ConsumeGroupBatch(ctx, copts,
+				func(msgs []engine.KafkaConsumeMessage, batchIdx int64) (bool, error) {
+					arr := L.NewTable()
+					for i, msg := range msgs {
+						msgTbl := L.NewTable()
+						msgTbl.RawSetString("partition", lua.LNumber(msg.Partition))
+						msgTbl.RawSetString("offset", lua.LNumber(msg.Offset))
+						msgTbl.RawSetString("key", lua.LString(msg.Key))
+						msgTbl.RawSetString("value", lua.LString(msg.Value))
+						msgTbl.RawSetString("time", lua.LString(msg.Time.Format(time.RFC3339)))
+						arr.RawSetInt(i+1, msgTbl)
+					}
+					if err := L.CallByParam(lua.P{Fn: cb, NRet: 1, Protect: true}, arr, lua.LNumber(batchIdx)); err != nil {
+						return false, err
+					}
+					ret := L.Get(-1)
+					L.Pop(1)
+					return luaOptBool(L, cb, ret), nil
+				},
+				func() error { return waitWithStop(time.Duration(copts.RetryMS) * time.Millisecond) },
+				func() error { return waitWithStop(time.Duration(copts.IdleMS) * time.Millisecond) },
+				stoppedFn,
+			)
+			if err != nil {
+				if ctx.Err() != nil {
+					L.RaiseError("已取消")
+					return 0
+				}
+				L.RaiseError("engine.consume_batch(%s): %v", name, err)
+				return 0
+			}
+			L.Push(lua.LNumber(count))
+			return 1
+
+		case "rabbitmq":
+			ra, ok := engine.AsRabbitAccess(eng)
+			if !ok {
+				L.RaiseError("engine.consume_batch: 引擎 %q 不是 RabbitMQ", name)
+				return 0
+			}
+			queue := strings.TrimSpace(lua.LVAsString(optsTbl.RawGetString("queue")))
+			exchange := strings.TrimSpace(lua.LVAsString(optsTbl.RawGetString("exchange")))
+			if queue == "" {
+				L.RaiseError("engine.consume_batch: queue 不能为空")
+				return 0
+			}
+			if exchange == "" {
+				L.RaiseError("engine.consume_batch: exchange 不能为空")
+				return 0
+			}
+			ropts := engine.RabbitConsumeOpts{
+				Queue:       queue,
+				Exchange:    exchange,
+				RoutingKey:  lua.LVAsString(optsTbl.RawGetString("routing_key")),
+				RetryMS:     luaOptInt(optsTbl, "retry_ms"),
+				IdleMS:      luaOptInt(optsTbl, "idle_ms"),
+				Readers:     luaOptInt(optsTbl, "readers"),
+				Prefetch:    luaOptInt(optsTbl, "prefetch"),
+				ReconnectMS: luaOptInt(optsTbl, "reconnect_ms"),
+				BatchMax:    luaOptInt(optsTbl, "batch_max"),
+				BatchMS:     luaOptInt(optsTbl, "batch_ms"),
+				BatchMode:   true,
+			}
+			vhost := strings.TrimSpace(lua.LVAsString(optsTbl.RawGetString("vhost")))
+			if vhost == "" {
+				vhost = strings.TrimSpace(lua.LVAsString(optsTbl.RawGetString("database")))
+			}
+			if vhost == "" {
+				vhost = ra.VHost()
+			}
+			ropts.VHost = vhost
+			ropts.Normalize()
+			count, err := ra.ConsumeQueueBatch(ctx, ropts,
+				func(msgs []engine.RabbitConsumeMessage, batchIdx int64) (bool, error) {
+					arr := L.NewTable()
+					for i, msg := range msgs {
+						arr.RawSetInt(i+1, rabbitMsgToLua(L, msg))
+					}
+					if err := L.CallByParam(lua.P{Fn: cb, NRet: 1, Protect: true}, arr, lua.LNumber(batchIdx)); err != nil {
+						return false, err
+					}
+					ret := L.Get(-1)
+					L.Pop(1)
+					return luaOptBool(L, cb, ret), nil
+				},
+				func() error { return waitWithStop(time.Duration(ropts.RetryMS) * time.Millisecond) },
+				func() error { return waitWithStop(time.Duration(ropts.IdleMS) * time.Millisecond) },
+				stoppedFn,
+			)
+			if err != nil {
+				if ctx.Err() != nil {
+					L.RaiseError("已取消")
+					return 0
+				}
+				L.RaiseError("engine.consume_batch(%s): %v", name, err)
+				return 0
+			}
+			L.Push(lua.LNumber(count))
+			return 1
+
+		default:
+			L.RaiseError("engine.consume_batch: 引擎类型 %q 不支持（仅 kafka / rabbitmq）", eng.Type())
+			return 0
+		}
+	}))
+
 	L.SetGlobal("engine", mod)
+	return cleanup
+}
+
+func rabbitMsgToLua(L *lua.LState, msg engine.RabbitConsumeMessage) *lua.LTable {
+	msgTbl := L.NewTable()
+	msgTbl.RawSetString("exchange", lua.LString(msg.Exchange))
+	msgTbl.RawSetString("routing_key", lua.LString(msg.RoutingKey))
+	msgTbl.RawSetString("key", lua.LString(msg.RoutingKey))
+	msgTbl.RawSetString("value", lua.LString(msg.Body))
+	msgTbl.RawSetString("body", lua.LString(msg.Body))
+	msgTbl.RawSetString("content_type", lua.LString(msg.ContentType))
+	msgTbl.RawSetString("redelivered", lua.LBool(msg.Redelivered))
+	if !msg.Time.IsZero() {
+		msgTbl.RawSetString("time", lua.LString(msg.Time.Format(time.RFC3339)))
+	} else {
+		msgTbl.RawSetString("time", lua.LString(""))
+	}
+	return msgTbl
 }
 
 func overrideFastTableConcat(L *lua.LState) {

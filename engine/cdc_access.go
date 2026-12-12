@@ -39,6 +39,22 @@ type KafkaAccess interface {
 	DeleteTopic(ctx context.Context, topic string) error
 	CommitGroupOffsets(ctx context.Context, group, topic string, parts []int, mode string, absolute *int64) error
 	DeleteConsumerGroupID(ctx context.Context, group string) error
+	ConsumeGroup(
+		ctx context.Context,
+		opts KafkaConsumeOpts,
+		onMsg func(msg KafkaConsumeMessage, idx int64) (commit bool, err error),
+		waitRetry func() error,
+		waitIdle func() error,
+		stopped func() bool,
+	) (committed int64, err error)
+	ConsumeGroupBatch(
+		ctx context.Context,
+		opts KafkaConsumeOpts,
+		onBatch func(msgs []KafkaConsumeMessage, batchIdx int64) (commit bool, err error),
+		waitRetry func() error,
+		waitIdle func() error,
+		stopped func() bool,
+	) (committed int64, err error)
 }
 
 func AsSQLAccess(e Engine) (SQLAccess, bool) {
@@ -56,7 +72,7 @@ func (e *mysqlFamily) DataSource() app.DataSource { return e.ds }
 
 func (e *kafkaEngine) KafkaBrokers() []string           { return e.brokers }
 func (e *kafkaEngine) KafkaDialer() *kafka.Dialer       { return e.dialer }
-func (e *kafkaEngine) KafkaTransport() *kafka.Transport { return e.transport() }
+func (e *kafkaEngine) KafkaTransport() *kafka.Transport { return e.sharedTransport() }
 func (e *kafkaEngine) KafkaClient() *kafka.Client       { return e.client() }
 
 func (e *kafkaEngine) TopicPartitions(ctx context.Context, topic string) ([]int, error) {

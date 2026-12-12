@@ -7,12 +7,16 @@
     <el-row :gutter="16">
       <el-col v-for="e in engines.state.list" :key="e.name" :xs="24" :sm="12" :md="8" :lg="6" style="margin-bottom:16px">
         <el-card shadow="hover" style="cursor:pointer" @click="openEngine(e)">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <div>
-              <div style="font-size:16px;font-weight:600">{{ e.name }} ({{ e.type }})</div>
-              <div style="color:#909399;margin-top:4px;font-size:12px">{{ infoText(e) }}</div>
+          <div>
+            <div :style="{ fontSize: '16px', fontWeight: 600, color: healthColor(e.health) }">
+              {{ e.name }} ({{ e.type }})
             </div>
-            <el-tag :type="tagType(e.health)" effect="dark">{{ healthText(e.health) }}</el-tag>
+            <el-tooltip :disabled="infoAddrs(e).length <= 1" placement="top">
+              <template #content>
+                <div v-for="a in infoAddrs(e)" :key="a">{{ a }}</div>
+              </template>
+              <div style="color:#909399;margin-top:4px;font-size:12px">{{ infoShort(e) }}</div>
+            </el-tooltip>
           </div>
         </el-card>
       </el-col>
@@ -42,23 +46,28 @@ async function load() {
   }
 }
 
-function infoText(e: EngineItem) {
+function infoAddrs(e: EngineItem): string[] {
   const info = e.info || {}
-  const host = info.host || ''
-  const port = info.port ? `:${info.port}` : ''
-  return `${host}${port}`
+  const host = String(info.host || '')
+  const port = info.port != null && info.port !== '' ? Number(info.port) : 0
+  return host
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => (port > 0 && !p.includes(':') ? `${p}:${port}` : p))
 }
 
-function tagType(h?: string) {
-  if (h === 'ok') return 'success'
-  if (h === 'bad') return 'danger'
-  return 'info'
+function infoShort(e: EngineItem) {
+  const addrs = infoAddrs(e)
+  if (addrs.length === 0) return ''
+  if (addrs.length === 1) return addrs[0]
+  return `${addrs[0]} ...`
 }
 
-function healthText(h?: string) {
-  if (h === 'ok') return '健康'
-  if (h === 'bad') return '异常'
-  return '未知'
+function healthColor(h?: string) {
+  if (h === 'ok') return '#67c23a'
+  if (h === 'bad') return '#f56c6c'
+  return '#909399'
 }
 
 onMounted(load)
