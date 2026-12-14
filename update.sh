@@ -17,11 +17,14 @@ IGNORE_LIST=(
   # 版本控制
   "/.git/"
 
-  # 本地配置与运行数据
+  # 本地配置与运行数据（不覆盖、不随 --delete 删除）
   "/config.yaml"
+  "/meta/"
   "/meta.db"
+  "/meta.db.lock"
   "/datacenter"
   "/datacenter.pid"
+  "/datacenter.log"
   "*.log"
 
   # 依赖与构建产物
