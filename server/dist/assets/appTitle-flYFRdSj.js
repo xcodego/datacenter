@@ -1,0 +1,1 @@
+function e(){return(typeof document<`u`?document.title.trim():``)||`数据中心`}export{e as t};

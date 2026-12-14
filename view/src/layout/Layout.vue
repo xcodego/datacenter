@@ -7,7 +7,7 @@
     >
       <div class="logo-wrap">
         <el-icon :size="22"><Monitor /></el-icon>
-        <span v-if="!collapsed" class="logo-text">数据中心</span>
+        <span v-if="!collapsed" class="logo-text">{{ appTitle }}</span>
       </div>
       <el-menu
         :default-active="active"
@@ -103,7 +103,10 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ws, type AuthState } from '@/ws'
 import { useEngines } from '@/stores/engines'
+import { getAppTitle } from '@/utils/appTitle'
 import CachedRouterView from './CachedRouterView.vue'
+
+const appTitle = getAppTitle()
 
 const SIDEBAR_KEY = 'dc_sidebar_width'
 const COLLAPSE_WIDTH = 64
