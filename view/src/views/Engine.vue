@@ -2148,7 +2148,7 @@
                 >
                   <template #default="{ row }">
                     <el-select
-                      :model-value="row.extra || ''"
+                      :model-value="extraSelectValue(row.extra)"
                       size="small"
                       filterable
                       allow-create
@@ -2157,7 +2157,7 @@
                       placeholder="无"
                       style="width:100%"
                       :disabled="!canEditSchema"
-                      @update:model-value="(v: string | null) => (row.extra = v || '')"
+                      @update:model-value="(v: string | null) => onColumnExtraChange(row, v)"
                     >
                       <el-option v-for="e in extraOptions" :key="e.value || 'empty'" :label="e.label" :value="e.value" />
                     </el-select>
@@ -4396,6 +4396,23 @@ const extraOptions = [
   { label: '更新时自动刷新时间（on update CURRENT_TIMESTAMP）', value: 'on update CURRENT_TIMESTAMP' },
   { label: '更新时自动刷新时间（on update CURRENT_TIMESTAMP(3)）', value: 'on update CURRENT_TIMESTAMP(3)' },
 ]
+
+/** TiDB AUTO_RANDOM 在 Extra 里是 auto_random，表结构 UI 按自增选中 */
+function isTiDBAutoRandomExtra(extra: string): boolean {
+  return /^auto_random\b/i.test((extra || '').trim())
+}
+
+function extraSelectValue(extra: string): string {
+  if (isTiDBAutoRandomExtra(extra)) return 'auto_increment'
+  return extra || ''
+}
+
+function onColumnExtraChange(row: ColumnDef, v: string | null) {
+  const next = v || ''
+  // 仍选「自增」时保留 auto_random，避免 MODIFY 误改成 AUTO_INCREMENT
+  if (isTiDBAutoRandomExtra(row.extra) && next === 'auto_increment') return
+  row.extra = next
+}
 
 const defaultValueOptions = computed(() => {
   const t = engine.value?.type
@@ -7196,70 +7213,125 @@ function startCreateTable() {
   }
   const isCH = engine.value?.type === 'clickhouse'
   const isRW = engine.value?.type === 'risingwave'
-  schemaRows.value = [
-    {
-      key: 'new-1',
-      originName: '',
-      name: 'id',
-      type: isCH ? 'UInt64' : 'bigint',
-      nullable: false,
-      defaultValue: '',
-      extra: isCH || isRW ? '' : 'auto_increment',
-      comment: '',
-      isNew: true,
-    },
-  ]
   if (isCH) {
-    schemaRows.value.push({
-      key: 'new-2',
-      originName: '',
-      name: 'name',
-      type: 'String',
-      nullable: false,
-      defaultValue: '',
-      extra: '',
-      comment: '',
-      isNew: true,
-    })
+    schemaRows.value = [
+      {
+        key: 'new-1',
+        originName: '',
+        name: 'id',
+        type: 'UInt64',
+        nullable: false,
+        defaultValue: '',
+        extra: '',
+        comment: '',
+        isNew: true,
+      },
+      {
+        key: 'new-2',
+        originName: '',
+        name: 'name',
+        type: 'String',
+        nullable: false,
+        defaultValue: '',
+        extra: '',
+        comment: '',
+        isNew: true,
+      },
+    ]
     colSeq = 2
+    indexRows.value = [
+      {
+        key: 'new-idx-primary',
+        originName: '',
+        name: 'PRIMARY',
+        kind: 'PRIMARY',
+        columns: ['id'],
+        isNew: true,
+      },
+    ]
   } else if (isRW) {
-    schemaRows.value.push({
-      key: 'new-2',
-      originName: '',
-      name: 'name',
-      type: 'varchar',
-      nullable: true,
-      defaultValue: '',
-      extra: '',
-      comment: '',
-      isNew: true,
-    })
+    schemaRows.value = [
+      {
+        key: 'new-1',
+        originName: '',
+        name: 'id',
+        type: 'bigint',
+        nullable: false,
+        defaultValue: '',
+        extra: '',
+        comment: '',
+        isNew: true,
+      },
+      {
+        key: 'new-2',
+        originName: '',
+        name: 'name',
+        type: 'varchar',
+        nullable: true,
+        defaultValue: '',
+        extra: '',
+        comment: '',
+        isNew: true,
+      },
+    ]
     colSeq = 2
+    indexRows.value = [
+      {
+        key: 'new-idx-primary',
+        originName: '',
+        name: 'PRIMARY',
+        kind: 'PRIMARY',
+        columns: ['id'],
+        isNew: true,
+      },
+    ]
   } else {
-    schemaRows.value.push({
-      key: 'new-2',
-      originName: '',
-      name: 'name',
-      type: 'varchar(64)',
-      nullable: true,
-      defaultValue: '',
-      extra: '',
-      comment: '',
-      isNew: true,
-    })
+    // MySQL / TiDB / Doris：auto_id 自增主键 + id 唯一索引
+    schemaRows.value = [
+      {
+        key: 'new-1',
+        originName: '',
+        name: 'auto_id',
+        type: 'bigint',
+        nullable: false,
+        defaultValue: '',
+        extra: 'auto_increment',
+        comment: '',
+        isNew: true,
+      },
+      {
+        key: 'new-2',
+        originName: '',
+        name: 'id',
+        type: 'bigint',
+        nullable: false,
+        defaultValue: '',
+        extra: '',
+        comment: '',
+        isNew: true,
+      },
+    ]
     colSeq = 2
+    indexRows.value = [
+      {
+        key: 'new-idx-primary',
+        originName: '',
+        name: 'PRIMARY',
+        kind: 'PRIMARY',
+        columns: ['auto_id'],
+        isNew: true,
+      },
+      {
+        key: 'new-idx-uk-id',
+        originName: '',
+        name: 'idx_id',
+        kind: 'UNIQUE',
+        columns: ['id'],
+        isNew: true,
+      },
+    ]
   }
   originSchema.value = []
-  indexRows.value = [
-    {
-      key: 'new-idx-primary',
-      originName: '',
-      name: 'PRIMARY',
-      kind: 'PRIMARY',
-      columns: ['id'],
-      isNew: true,
-    },
-  ]
   originIndexes.value = []
   nextTick(() => initColumnSortable())
 }
