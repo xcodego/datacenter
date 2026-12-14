@@ -1301,7 +1301,7 @@
               >清空</el-button>
             </template>
             <el-button
-              v-if="canSaveSchema"
+              v-if="showSaveSchemaButton"
               type="success"
               :loading="running"
               @click="saveSchema"
@@ -2875,7 +2875,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Codemirror } from 'vue-codemirror'
@@ -4019,6 +4019,16 @@ const savedQueries = ref<SavedQueryItem[]>([])
 const currentQueryId = ref<number | null>(null)
 const sql = ref('SELECT 1 LIMIT 100')
 const schemaTab = ref<'data' | 'columns' | 'indexes' | 'props' | 'ddl'>('columns')
+/** SQL 表：仅「字段 / 索引」tab 显示保存更改；其它引擎/新建向导保持原逻辑 */
+const showSaveSchemaButton = computed(() => {
+  if (panel.value !== 'create' && panel.value !== 'table') return false
+  if (!canSaveSchema.value) return false
+  if (panel.value === 'create') return true
+  if (caps.value.objectKind === 'table' && caps.value.queryLang === 'sql') {
+    return schemaTab.value === 'columns' || schemaTab.value === 'indexes'
+  }
+  return true
+})
 // 表「数据」标签：SQL 编辑 + 查询结果（与查询面板的执行状态相互独立）
 const tableDataSQL = ref('')
 const tableDataResult = ref<StmtResultItem | null>(null)
@@ -4159,13 +4169,7 @@ const tableDataExtensions = computed(() => [
           return true
         },
       },
-      {
-        key: 'Mod-s',
-        run: () => {
-          saveTableDataSQL()
-          return true
-        },
-      },
+      // Mod-s 由窗口级 onGlobalSaveHotkey 统一处理，避免与全局监听重复触发
     ]),
   ),
 ])
@@ -4213,13 +4217,7 @@ const queryEditorExtensions = computed(() => [
           return true
         },
       },
-      {
-        key: 'Mod-s',
-        run: () => {
-          void saveCurrentQuery()
-          return true
-        },
-      },
+      // Mod-s 由窗口级 onGlobalSaveHotkey 统一处理，避免与全局监听重复触发
       {
         key: 'Shift-Alt-f',
         run: () => {
@@ -4947,7 +4945,7 @@ async function loadEsMapping() {
 }
 
 /** 与 TiDB 一致：先生成 mutate JSON，在确认框中可编辑后执行 */
-function saveEsMapping() {
+function saveEsMapping(opts?: { quiet?: boolean }) {
   error.value = ''
   if (panel.value === 'create') {
     const iname = newTableName.value.trim()
@@ -4995,7 +4993,7 @@ function saveEsMapping() {
   // put_mapping：仅提交新增字段
   const added = schemaRows.value.filter((r) => r.isNew)
   if (!added.length) {
-    ElMessage.info('没有新增字段')
+    if (!opts?.quiet) ElMessage.info('没有新增字段')
     return
   }
   for (const row of added) {
@@ -8454,13 +8452,13 @@ function buildCreateTableSQL(): string {
   return `CREATE TABLE ${tableRef()} (\n${lines.join(',\n')}\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
 }
 
-function saveSchema() {
+function saveSchema(opts?: { quiet?: boolean }) {
   if (caps.value.objectKind === 'collection') {
     void saveMongoIndexes()
     return
   }
   if (caps.value.objectKind === 'index') {
-    void saveEsMapping()
+    void saveEsMapping(opts)
     return
   }
   if (caps.value.objectKind === 'topic') {
@@ -8510,43 +8508,78 @@ function saveSchema() {
       return
     }
   }
-  const invalidCols = validateSchemaRows(schemaRows.value)
-  if (invalidCols) {
-    ElMessage.warning(invalidCols)
-    schemaTab.value = 'columns'
-    return
-  }
-  if (caps.value.indexEdit || (panel.value === 'create' && engine.value?.type === 'clickhouse')) {
-    const invalidIdx = validateIndexes(indexRows.value)
-    if (invalidIdx) {
-      ElMessage.warning(invalidIdx)
-      schemaTab.value = 'indexes'
+  if (panel.value === 'create') {
+    const invalidCols = validateSchemaRows(schemaRows.value)
+    if (invalidCols) {
+      ElMessage.warning(invalidCols)
+      schemaTab.value = 'columns'
       return
     }
-  }
-  if (panel.value === 'create') {
-    // 建表时字段校验：ClickHouse 创建向导允许编辑字段
-    if (!canEditSchema.value && engine.value?.type !== 'clickhouse') {
-      /* no-op */
+    if (caps.value.indexEdit || engine.value?.type === 'clickhouse') {
+      const invalidIdx = validateIndexes(indexRows.value)
+      if (invalidIdx) {
+        ElMessage.warning(invalidIdx)
+        schemaTab.value = 'indexes'
+        return
+      }
     }
     confirmSQL.value = `${buildCreateTableSQL()};`
     sqlAction.value = 'create-table'
     sqlDialogVisible.value = true
     return
   }
+
+  // 已有表：SQL 引擎只保存当前 tab（字段 / 索引），避免在索引页 Ctrl+S 误提交字段更改
+  const saveColumnsOnly =
+    caps.value.queryLang === 'sql' &&
+    caps.value.objectKind === 'table' &&
+    schemaTab.value === 'columns'
+  const saveIndexesOnly =
+    caps.value.queryLang === 'sql' &&
+    caps.value.objectKind === 'table' &&
+    schemaTab.value === 'indexes'
+
   const stmts: string[] = []
-  if (caps.value.schemaEdit) {
-    stmts.push(...buildAlterSQL())
-  }
-  if (caps.value.indexEdit) {
-    stmts.push(...buildIndexSQL())
+  if (saveColumnsOnly) {
+    const invalidCols = validateSchemaRows(schemaRows.value)
+    if (invalidCols) {
+      ElMessage.warning(invalidCols)
+      return
+    }
+    if (caps.value.schemaEdit) stmts.push(...buildAlterSQL())
+  } else if (saveIndexesOnly) {
+    const invalidIdx = validateIndexes(indexRows.value)
+    if (invalidIdx) {
+      ElMessage.warning(invalidIdx)
+      return
+    }
+    if (caps.value.indexEdit) stmts.push(...buildIndexSQL())
+  } else {
+    const invalidCols = validateSchemaRows(schemaRows.value)
+    if (invalidCols) {
+      ElMessage.warning(invalidCols)
+      schemaTab.value = 'columns'
+      return
+    }
+    if (caps.value.indexEdit) {
+      const invalidIdx = validateIndexes(indexRows.value)
+      if (invalidIdx) {
+        ElMessage.warning(invalidIdx)
+        schemaTab.value = 'indexes'
+        return
+      }
+    }
+    if (caps.value.schemaEdit) stmts.push(...buildAlterSQL())
+    if (caps.value.indexEdit) stmts.push(...buildIndexSQL())
   }
   if (!stmts.length) {
     if (!caps.value.schemaEdit && !caps.value.indexEdit) {
       ElMessage.warning('该引擎不支持可视化改表，请用 queries')
       return
     }
-    ElMessage.info('没有结构变更')
+    if (!opts?.quiet) {
+      ElMessage.info(saveIndexesOnly ? '没有索引变更' : saveColumnsOnly ? '没有字段变更' : '没有结构变更')
+    }
     return
   }
   confirmSQL.value = stmts.map((s) => `${s};`).join('\n\n')
@@ -10740,7 +10773,45 @@ watch(
   },
 )
 
+let lastSaveHotkeyAt = 0
+
+function onGlobalSaveHotkey(e: KeyboardEvent) {
+  if (!(e.ctrlKey || e.metaKey) || e.code !== 'KeyS' || e.altKey || e.shiftKey) return
+  const inSaveable =
+    (panel.value === 'query' && !!currentQuery.value) ||
+    panel.value === 'table' ||
+    panel.value === 'create'
+  if (!inSaveable) return
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.repeat) return
+  const now = Date.now()
+  if (now - lastSaveHotkeyAt < 600) return
+  lastSaveHotkeyAt = now
+  if (running.value) return
+
+  // SQL 表：字段/索引保存结构；数据页保存查询 SQL
+  if (panel.value === 'table' && caps.value.objectKind === 'table' && caps.value.queryLang === 'sql') {
+    if (schemaTab.value === 'data') {
+      saveTableDataSQL()
+      return
+    }
+    if (showSaveSchemaButton.value) saveSchema({ quiet: true })
+    return
+  }
+  if (panel.value === 'query' && currentQuery.value) {
+    void saveCurrentQuery()
+    return
+  }
+  if (showSaveSchemaButton.value) saveSchema({ quiet: true })
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalSaveHotkey, true)
+})
+
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalSaveHotkey, true)
   if (execTimer) clearInterval(execTimer)
   stopRmqExchangeRateTimer()
   stopRmqQueueRateTimer()
