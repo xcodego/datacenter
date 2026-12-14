@@ -312,8 +312,8 @@
               @click="cancelRun"
             >{{ queryCanceling ? '取消中…' : '取消' }}</el-button>
             <el-button :loading="running" @click="saveCurrentQuery()">保存</el-button>
-            <el-button :disabled="running" @click="exportCurrentQuery">导出</el-button>
             <el-button :disabled="running" @click="triggerImportCurrentQuery">导入</el-button>
+            <el-button :disabled="running" @click="exportCurrentQuery">导出</el-button>
             <input
               ref="queryImportInput"
               type="file"
@@ -6327,40 +6327,72 @@ type QueryExportFile = {
   exported_at: string
 }
 
-function exportCurrentQuery() {
+function buildCurrentQueryExport(): { blob: Blob; filename: string; mime: string; ext: string } {
   const q = currentQuery.value
-  if (!q) return
   const text = sql.value ?? ''
-  const qname = q.name || 'query'
+  const qname = q?.name || 'query'
   const safe = qname.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) || 'query'
-  let blob: Blob
-  let filename: string
   if (caps.value.queryLang === 'sql') {
-    blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
-    filename = `${safe}.sql`
-  } else if (caps.value.queryLang === 'redis') {
-    blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
-    filename = `${safe}.txt`
-  } else {
-    const payload: QueryExportFile = {
-      format: 'datacenter-query',
-      version: 1,
-      engine: name.value,
-      engine_type: engine.value?.type || '',
-      name: qname,
-      sql: text,
-      exported_at: new Date().toISOString(),
+    return {
+      blob: new Blob([text], { type: 'text/plain;charset=utf-8' }),
+      filename: `${safe}.sql`,
+      mime: 'text/plain',
+      ext: '.sql',
     }
-    blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
-    filename = `${safe}.json`
   }
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-  ElMessage.success('已导出')
+  if (caps.value.queryLang === 'redis') {
+    return {
+      blob: new Blob([text], { type: 'text/plain;charset=utf-8' }),
+      filename: `${safe}.txt`,
+      mime: 'text/plain',
+      ext: '.txt',
+    }
+  }
+  const payload: QueryExportFile = {
+    format: 'datacenter-query',
+    version: 1,
+    engine: name.value,
+    engine_type: engine.value?.type || '',
+    name: qname,
+    sql: text,
+    exported_at: new Date().toISOString(),
+  }
+  return {
+    blob: new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' }),
+    filename: `${safe}.json`,
+    mime: 'application/json',
+    ext: '.json',
+  }
+}
+
+async function exportCurrentQuery() {
+  if (!currentQuery.value) return
+  const { blob, filename, mime, ext } = buildCurrentQueryExport()
+  const savePicker = (window as any).showSaveFilePicker as
+    | undefined
+    | ((opts?: any) => Promise<any>)
+  if (typeof savePicker !== 'function') {
+    ElMessage.error('当前环境不支持另存为，请使用支持文件保存对话框的浏览器')
+    return
+  }
+  try {
+    const handle = await savePicker({
+      suggestedName: filename,
+      types: [
+        {
+          description: 'Query 文件',
+          accept: { [mime]: [ext] },
+        },
+      ],
+    })
+    const writable = await handle.createWritable()
+    await writable.write(blob)
+    await writable.close()
+    ElMessage.success('已保存文件')
+  } catch (e: any) {
+    if (e?.name === 'AbortError') return
+    ElMessage.error(e?.message || String(e))
+  }
 }
 
 function triggerImportCurrentQuery() {
