@@ -79,12 +79,38 @@ for cmd in git rsync; do
   fi
 done
 
-# 禁止在 git 工作区中运行：本脚本面向非仓库部署目录同步，在仓库内执行会覆盖本地改动。
+# 规范化仓库身份（用于对比是否为本 datacenter 源码仓，而非「任意 git 目录」）
+normalize_repo_id() {
+  local url="$1"
+  url="$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')"
+  url="${url%.git}"
+  url="${url%/}"
+  url="${url#https://}"
+  url="${url#http://}"
+  url="${url#ssh://}"
+  url="${url#git@}"
+  url="${url/://}" # git@host:owner/repo -> host/owner/repo
+  # 去掉可能的 userinfo（host 前的 user@）
+  if [[ "$url" == *"@"* ]]; then
+    url="${url#*@}"
+  fi
+  printf '%s' "$url"
+}
+
+# 仅禁止在「本仓库」(origin 与 REPO_URL 同一仓库) 中运行；其它 git 目录可以跑。
 if git -C "$SCRIPT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  echo "错误: 禁止在 git 仓库中运行 ${SCRIPT_NAME}。" >&2
-  echo "当前目录是 git 工作区: $SCRIPT_DIR" >&2
-  echo "请仅在非 git 的部署目录使用本脚本，或用 git pull / 正常开发流程更新代码。" >&2
-  exit 1
+  origin_url="$(git -C "$SCRIPT_DIR" remote get-url origin 2>/dev/null || true)"
+  if [[ -n "$origin_url" ]]; then
+    local_id="$(normalize_repo_id "$origin_url")"
+    target_id="$(normalize_repo_id "$REPO_URL")"
+    if [[ "$local_id" == "$target_id" ]]; then
+      echo "错误: 禁止在本 datacenter 源码仓库中运行 ${SCRIPT_NAME}。" >&2
+      echo "当前目录: $SCRIPT_DIR" >&2
+      echo "仓库身份: $local_id （与同步源 $target_id 相同）" >&2
+      echo "请用 git pull / 正常开发流程更新本仓库；部署目录或其它项目可继续使用本脚本。" >&2
+      exit 1
+    fi
+  fi
 fi
 
 TMP_DIR="$(mktemp -d)"

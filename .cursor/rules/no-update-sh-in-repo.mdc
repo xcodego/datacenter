@@ -1,19 +1,27 @@
 ---
-description: 禁止在本 git 仓库中运行 update.sh
+description: 禁止在本 datacenter 源码仓运行 update.sh（按仓库身份比对）
 alwaysApply: true
 ---
 
-# 禁止运行 update.sh
+# 禁止在本源码仓运行 update.sh
 
-`update.sh` 会从远程仓库 rsync 覆盖本地文件，**仅用于非 git 的部署目录**。
+`update.sh` 会从远程 rsync 覆盖本地文件。禁区是 **本 datacenter 开发仓库**，不是「任意 git 目录」。
+
+## 如何判定「本仓库」
+
+对比目录的 `git remote get-url origin` 与脚本同步源（默认 `https://github.com/xcodego/datacenter.git`），规范化后（去协议 / `.git` / 大小写）相同即视为本仓。
 
 ## 硬性禁止
 
-- 不要在本仓库（含任何 worktree / 子目录）执行 `./update.sh`、`bash update.sh`、`sh update.sh`
-- 即使用户要求「更新 / 同步 / 拉取远程覆盖本地」，也不要跑 `update.sh`
+- 不要在本仓（含 worktree / 子目录）执行 `./update.sh`、`bash update.sh`、`sh update.sh`
 - dry-run（`-n`）同样禁止
+- 即使用户要求「更新 / 同步」，也不要在本仓跑
 
-## 正确做法
+## 允许
 
-- 代码更新：用 `git pull` / 正常提交与推送流程
-- 部署机无 git 时：才由用户在部署目录自行运行 `update.sh`
+- 部署目录（无 git，或 origin 不是本仓）可以运行
+- 其它无关 git 仓库目录可以运行
+
+## 本仓正确做法
+
+用 `git pull` / 正常提交与推送流程更新代码。
