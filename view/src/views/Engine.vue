@@ -312,6 +312,15 @@
               @click="cancelRun"
             >{{ queryCanceling ? '取消中…' : '取消' }}</el-button>
             <el-button :loading="running" @click="saveCurrentQuery()">保存</el-button>
+            <el-button :disabled="running" @click="exportCurrentQuery">导出</el-button>
+            <el-button :disabled="running" @click="triggerImportCurrentQuery">导入</el-button>
+            <input
+              ref="queryImportInput"
+              type="file"
+              accept=".json,.sql,.txt,text/plain,application/json"
+              style="display:none"
+              @change="onImportCurrentQueryFile"
+            />
             <el-button
               v-if="canFormatQuery"
               :disabled="running || !hasSQLSelection"
@@ -4421,6 +4430,37 @@ function onColumnExtraChange(row: ColumnDef, v: string | null) {
   row.extra = next
 }
 
+/** TiDB SHOW CREATE 里 AUTO_RANDOM 只在注释中，SHOW FULL COLUMNS 的 Extra 为空 */
+function parseTiDBAutoRandomColumns(createSQL: string): string[] {
+  const start = createSQL.indexOf('(')
+  const end = createSQL.lastIndexOf(')')
+  if (start < 0 || end <= start) return []
+  const body = createSQL.slice(start + 1, end)
+  const re = /`([^`]+)`[^,]*?AUTO_RANDOM/gi
+  const seen = new Set<string>()
+  const out: string[] = []
+  let m: RegExpExecArray | null
+  while ((m = re.exec(body)) !== null) {
+    const name = m[1]
+    const key = name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(name)
+  }
+  return out
+}
+
+function applyTiDBAutoRandomExtra(rows: ColumnDef[], createSQL: string): ColumnDef[] {
+  const cols = parseTiDBAutoRandomColumns(createSQL)
+  if (!cols.length) return rows
+  const set = new Set(cols.map((c) => c.toLowerCase()))
+  return rows.map((r) => {
+    if (!set.has(r.name.toLowerCase())) return r
+    if (isTiDBAutoRandomExtra(r.extra) || /^auto_increment\b/i.test(r.extra.trim())) return r
+    return { ...r, extra: 'auto_random' }
+  })
+}
+
 const defaultValueOptions = computed(() => {
   const t = engine.value?.type
   const common = [
@@ -4757,7 +4797,7 @@ async function runTableData() {
     }
     return
   }
-  const stmts = splitSQL(stripSQLComments(text))
+  const stmts = splitSQL(text)
   if (stmts.length !== 1) {
     ElMessage.warning('数据页一次只能执行一条查询语句')
     return
@@ -6275,6 +6315,109 @@ async function startCreateQuery() {
   }
 }
 
+const queryImportInput = ref<HTMLInputElement | null>(null)
+
+type QueryExportFile = {
+  format: 'datacenter-query'
+  version: 1
+  engine: string
+  engine_type: string
+  name: string
+  sql: string
+  exported_at: string
+}
+
+function exportCurrentQuery() {
+  const q = currentQuery.value
+  if (!q) return
+  const text = sql.value ?? ''
+  const qname = q.name || 'query'
+  const safe = qname.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) || 'query'
+  let blob: Blob
+  let filename: string
+  if (caps.value.queryLang === 'sql') {
+    blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
+    filename = `${safe}.sql`
+  } else if (caps.value.queryLang === 'redis') {
+    blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
+    filename = `${safe}.txt`
+  } else {
+    const payload: QueryExportFile = {
+      format: 'datacenter-query',
+      version: 1,
+      engine: name.value,
+      engine_type: engine.value?.type || '',
+      name: qname,
+      sql: text,
+      exported_at: new Date().toISOString(),
+    }
+    blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
+    filename = `${safe}.json`
+  }
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+  ElMessage.success('已导出')
+}
+
+function triggerImportCurrentQuery() {
+  if (!currentQuery.value) return
+  const el = queryImportInput.value
+  if (!el) return
+  el.value = ''
+  el.click()
+}
+
+function parseImportedQueryContent(raw: string, fileName: string): string {
+  const lower = fileName.toLowerCase()
+  const trimmed = raw.replace(/^\uFEFF/, '')
+  if (lower.endsWith('.json')) {
+    const data = JSON.parse(trimmed)
+    if (typeof data === 'string') return data
+    if (data && typeof data === 'object') {
+      if (typeof data.sql === 'string') return data.sql
+      if (typeof data.content === 'string') return data.content
+      if (Array.isArray(data.queries) && data.queries[0]) {
+        const first = data.queries[0]
+        if (typeof first?.sql === 'string') return first.sql
+        if (typeof first?.content === 'string') return first.content
+      }
+    }
+    throw new Error('JSON 中找不到 sql/content 字段')
+  }
+  return trimmed
+}
+
+async function onImportCurrentQueryFile(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !currentQuery.value) return
+  let content: string
+  try {
+    content = parseImportedQueryContent(await file.text(), file.name)
+  } catch (e: any) {
+    ElMessage.error(e?.message || String(e))
+    return
+  }
+  if (sql.value.trim() && sql.value !== content) {
+    try {
+      await ElMessageBox.confirm('导入将覆盖当前编辑器内容，是否继续？', '导入', {
+        type: 'warning',
+        confirmButtonText: '覆盖导入',
+        cancelButtonText: '取消',
+      })
+    } catch {
+      return
+    }
+  }
+  sql.value = content
+  ElMessage.success('已导入到编辑器，记得保存')
+}
+
 async function saveCurrentQuery(successMsg = '已保存') {
   const q = currentQuery.value
   if (!q) return
@@ -6350,6 +6493,7 @@ async function deleteCurrentQuery() {
   }
 }
 
+/** 仅用于校验/判断读写；真正发给服务器的 SQL 不剥注释 */
 function stripSQLComments(text: string): string {
   return text
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
@@ -6589,7 +6733,7 @@ function validateRunnableSQL(text: string): string | null {
 }
 
 function isReadSQL(stmt: string): boolean {
-  const upper = stmt.replace(/\s+/g, ' ').trim().toUpperCase()
+  const upper = stripSQLComments(stmt).replace(/\s+/g, ' ').trim().toUpperCase()
   return (
     upper.startsWith('SELECT') ||
     upper.startsWith('WITH') ||
@@ -7058,7 +7202,8 @@ async function runSavedQuery() {
     return
   }
 
-  const stmts = splitSQL(stripSQLComments(text))
+  // 原样拆分；同连接串行执行（事务由语句自身 BEGIN/COMMIT 决定）
+  const stmts = splitSQL(text)
   if (!stmts.length) {
     ElMessage.warning('没有可执行的语句')
     return
@@ -7074,52 +7219,63 @@ async function runSavedQuery() {
   const signal = queryAbort.signal
   const started = performance.now()
   let stopped = false
-  for (let i = 0; i < stmts.length; i++) {
-    const stmt = stmts[i]
-    const t0 = performance.now()
-    try {
-      let data: any
-      if (isReadSQL(stmt)) {
-        data = await ws.request(
-          'query',
-          {
-            engine: name.value,
-            payload: { sql: stmt, limit: 1000 },
-          },
-          { signal },
-        )
-      } else {
-        data = await ws.request(
-          'mutate',
-          {
-            engine: name.value,
-            payload: { sql: stmt },
-          },
-          { signal },
-        )
+  try {
+    const batch = await ws.request(
+      'sql_batch',
+      {
+        engine: name.value,
+        payload: { statements: stmts, limit: 1000 },
+      },
+      { signal },
+    )
+    const results: any[] = Array.isArray(batch?.results) ? batch.results : []
+    stopped = !!batch?.stopped
+    for (const r of results) {
+      const ok = !!r?.ok
+      const item: StmtResultItem = {
+        index: Number(r?.index) || stmtResults.value.length + 1,
+        sql: String(r?.sql || ''),
+        ok,
+        ms: Number(r?.ms) || 0,
       }
-      stmtResults.value.push({
-        index: i + 1,
-        sql: stmt,
-        ok: true,
-        ms: Math.round(performance.now() - t0),
-        data,
-      })
-      result.value = data
-      await nextTick()
-    } catch (e: any) {
-      const msg = e?.message || String(e)
-      stmtResults.value.push({
-        index: i + 1,
-        sql: stmt,
-        ok: false,
-        ms: Math.round(performance.now() - t0),
-        error: msg,
-      })
-      stopped = true
-      await nextTick()
-      break
+      if (ok) {
+        if (r?.kind === 'mutate') {
+          item.data = { affected: r.affected, message: r.message || 'ok' }
+        } else {
+          item.data = {
+            columns: r.columns || [],
+            rows: r.rows || [],
+            limit: r.limit,
+            offset: r.offset,
+            has_more: r.has_more,
+            message: r.message,
+          }
+        }
+        result.value = item.data
+      } else {
+        item.error = String(r?.error || '执行失败')
+      }
+      stmtResults.value.push(item)
     }
+    if (!results.length) {
+      stopped = true
+      stmtResults.value.push({
+        index: 1,
+        sql: stmts[0] || '',
+        ok: false,
+        ms: 0,
+        error: '没有返回结果',
+      })
+    }
+  } catch (e: any) {
+    stopped = true
+    stmtResults.value.push({
+      index: stmtResults.value.length + 1,
+      sql: stmts[stmtResults.value.length] || stmts[0] || '',
+      ok: false,
+      ms: Math.round(performance.now() - started),
+      error: e?.message || String(e),
+    })
   }
   queryElapsedMs.value = Math.round(performance.now() - started)
   running.value = false
@@ -8372,11 +8528,28 @@ function splitSQL(text: string): string[] {
   let inSingle = false
   let inDouble = false
   let inBacktick = false
+  let inLineComment: false | '-' | '#' = false
+  let inBlockComment = false
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]
+    const next = text[i + 1]
+    if (inLineComment) {
+      cur += ch
+      if (ch === '\n') inLineComment = false
+      continue
+    }
+    if (inBlockComment) {
+      cur += ch
+      if (ch === '*' && next === '/') {
+        cur += '/'
+        i += 1
+        inBlockComment = false
+      }
+      continue
+    }
     if (inSingle) {
       cur += ch
-      if (ch === "'" && text[i + 1] === "'") {
+      if (ch === "'" && next === "'") {
         cur += "'"
         i += 1
       } else if (ch === "'") {
@@ -8392,6 +8565,21 @@ function splitSQL(text: string): string[] {
     if (inBacktick) {
       cur += ch
       if (ch === '`') inBacktick = false
+      continue
+    }
+    if (ch === '-' && next === '-') {
+      inLineComment = '-'
+      cur += ch
+      continue
+    }
+    if (ch === '#') {
+      inLineComment = '#'
+      cur += ch
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true
+      cur += ch
       continue
     }
     if (ch === "'") {
@@ -10258,7 +10446,7 @@ async function loadTable() {
       engine: name.value,
       path,
     })
-    const rows: ColumnDef[] = (schema?.nodes || []).map((n: any, i: number) => {
+    let rows: ColumnDef[] = (schema?.nodes || []).map((n: any, i: number) => {
       const meta = n.meta || {}
       const def = meta.Default
       return {
@@ -10272,8 +10460,6 @@ async function loadTable() {
         comment: String(meta.Comment || ''),
       }
     })
-    schemaRows.value = rows
-    originSchema.value = rows.map((r) => ({ ...r }))
 
     if (!caps.value.indexEdit) {
       indexRows.value = []
@@ -10310,9 +10496,13 @@ async function loadTable() {
       const rawTableSQL = parseShowCreateSQL(ddlResult)
       tableCreateSQL.value =
         engine.value?.type === 'risingwave' ? formatRisingWaveSQL(rawTableSQL) : rawTableSQL
+      // TiDB：AUTO_RANDOM 不会出现在 SHOW FULL COLUMNS.Extra，从建表语句回填
+      rows = applyTiDBAutoRandomExtra(rows, rawTableSQL)
     } catch {
       tableCreateSQL.value = ''
     }
+    schemaRows.value = rows
+    originSchema.value = rows.map((r) => ({ ...r }))
   } catch (e: any) {
     error.value = e.message
     tableCreateSQL.value = ''

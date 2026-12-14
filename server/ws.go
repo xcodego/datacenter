@@ -236,7 +236,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			continue
-		case "query", "mutate":
+		case "query", "mutate", "sql_batch":
 			// 手动执行：不设超时，可被 cancel 中止；放到协程里，读循环才能继续接收 cancel
 			reqCopy := req
 			ctx, cancel := context.WithCancel(connCtx)
@@ -268,7 +268,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) dispatch(ctx context.Context, req *wsRequest) wsResponse {
 	// 查询/变更由用户手动触发，可能运行很久：不设超时（由 cancel 手动中止）；其余请求保持 30s
-	if req.Action != "query" && req.Action != "mutate" {
+	if req.Action != "query" && req.Action != "mutate" && req.Action != "sql_batch" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -290,7 +290,7 @@ func (s *Server) dispatch(ctx context.Context, req *wsRequest) wsResponse {
 				return wsResponse{ID: req.ID, OK: false, Error: "需要管理员权限"}
 			}
 			return s.handleUsers(req, sess)
-		case "list_engines", "health", "browse", "query", "mutate":
+		case "list_engines", "health", "browse", "query", "mutate", "sql_batch":
 			return s.handleEngine(ctx, req)
 		case "saved_query_list", "saved_query_create", "saved_query_update", "saved_query_delete":
 			return s.handleSavedQueries(req)
@@ -580,6 +580,24 @@ func (s *Server) handleEngine(ctx context.Context, req *wsRequest) wsResponse {
 			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
 		}
 		res, err := eng.Mutate(ctx, m)
+		if err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return wsResponse{ID: req.ID, OK: true, Data: res}
+	case "sql_batch":
+		eng, ok := s.reg.Get(req.Engine)
+		if !ok {
+			return wsResponse{ID: req.ID, OK: false, Error: "找不到对应的引擎"}
+		}
+		runner, ok := eng.(engine.SQLBatchRunner)
+		if !ok {
+			return wsResponse{ID: req.ID, OK: false, Error: "该引擎不支持同连接批量 SQL"}
+		}
+		var b engine.SQLBatchRequest
+		if err := json.Unmarshal(req.Payload, &b); err != nil {
+			return wsResponse{ID: req.ID, OK: false, Error: "请求参数格式不对"}
+		}
+		res, err := runner.ExecSQLBatch(ctx, b)
 		if err != nil {
 			return wsResponse{ID: req.ID, OK: false, Error: err.Error()}
 		}
