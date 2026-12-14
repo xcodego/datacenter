@@ -321,7 +321,7 @@
             </el-button>
             <el-button link type="danger" :disabled="running" @click="deleteCurrentQuery">删除</el-button>
             <span style="color:#909399;font-size:12px">
-              ⌘/Ctrl + Enter：有选中执行选中，否则执行全部
+              ⌘/Ctrl + Enter：有选中执行选中，否则执行全部；⌘/Ctrl + S：保存
               <template v-if="caps.queryLang === 'mongo-js'">（mongo shell JS）</template>
               <template v-else-if="caps.queryLang === 'es-dsl'">（Dev Tools：GET/PUT/POST/DELETE）</template>
               <template v-else-if="caps.queryLang === 'redis'">（Redis 命令，一行一条；禁止 KEYS/管理命令）</template>
@@ -4201,6 +4201,13 @@ const queryEditorExtensions = computed(() => [
         key: 'Mod-Enter',
         run: () => {
           runQueryHotkey?.()
+          return true
+        },
+      },
+      {
+        key: 'Mod-s',
+        run: () => {
+          void saveCurrentQuery()
           return true
         },
       },
