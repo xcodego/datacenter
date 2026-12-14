@@ -115,3 +115,5 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
 else
   echo "==> 同步完成"
 fi
+
+#end
