@@ -25,16 +25,7 @@ func newRisingWave(name string, ds app.DataSource) (*risingwaveEngine, error) {
 	q.Set("sslmode", "disable")
 	q.Set("connect_timeout", "5")
 	if ds.TLSEnabled() {
-		if ds.TLS.InsecureSkipVerify || ds.TLS.CAFile == "" {
-			q.Set("sslmode", "require")
-		} else {
-			q.Set("sslmode", "verify-full")
-			q.Set("sslrootcert", ds.TLS.CAFile)
-		}
-		if ds.TLS.CertFile != "" && ds.TLS.KeyFile != "" {
-			q.Set("sslcert", ds.TLS.CertFile)
-			q.Set("sslkey", ds.TLS.KeyFile)
-		}
+		q.Set("sslmode", "require")
 	}
 	// 用 url.URL 构造，保证用户名/密码/库名中的特殊字符被正确转义
 	u := url.URL{

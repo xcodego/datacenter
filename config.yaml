@@ -1,15 +1,8 @@
 title: 数据中心
 port: 3206
-meta: ./meta.db
+meta: ./meta/meta.db
 
-# 所有引擎通用 TLS（可选，默认关闭）:
-#   tls:
-#     enabled: true
-#     insecure_skip_verify: true   # 自签证书可开
-#     ca_file: /path/ca.pem
-#     cert_file: /path/client.pem  # mTLS 可选
-#     key_file: /path/client.key
-#     server_name: example.com     # SNI 可选
+# 所有引擎通用 TLS（可选，默认关闭）: tls: true
 
 engines:
   - name: tidb

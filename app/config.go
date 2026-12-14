@@ -20,7 +20,7 @@ type DataSource struct {
 	SASLMechanism string      `yaml:"sasl_mechanism"`
 	Database      string      `yaml:"database"`
 	Region        string      `yaml:"region"`
-	TLS           TLSSettings `yaml:"tls"`
+	TLS           bool        `yaml:"tls"`
 }
 
 // Addr returns the first host:port. Host may already include a port
@@ -156,11 +156,8 @@ func (d DataSource) MaskedInfo() map[string]any {
 	if d.SASLMechanism != "" {
 		info["sasl_mechanism"] = d.SASLMechanism
 	}
-	if d.TLS.Enabled {
+	if d.TLS {
 		info["tls"] = true
-		if d.TLS.InsecureSkipVerify {
-			info["tls_insecure_skip_verify"] = true
-		}
 	}
 	return info
 }
