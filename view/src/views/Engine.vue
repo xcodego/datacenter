@@ -3,8 +3,8 @@
     <div style="margin-bottom:12px;display:flex;gap:8px;align-items:center">
       <el-tag>{{ name }}</el-tag>
       <el-tag type="info">{{ engine?.type }}</el-tag>
-      <el-tag :type="engine?.health === 'ok' ? 'success' : 'danger'">
-        {{ engine?.health === 'ok' ? '健康' : '异常/未知' }}
+      <el-tag :type="healthTagType(engine?.health)">
+        {{ healthLabel(engine?.health) }}
       </el-tag>
       <div style="flex:1" />
       <el-button size="small" plain @click="helpVisible = true">帮助</el-button>
@@ -2963,6 +2963,21 @@ const engines = useEngines()
 const boundEngineName = String(route.params.name || '')
 const name = computed(() => boundEngineName)
 const engine = computed(() => engines.state.list.find((e) => e.name === name.value))
+
+function healthLabel(h?: string) {
+  if (h === 'ok') return '健康'
+  if (h === 'bad') return '异常'
+  if (h === 'checking') return '检查中'
+  return '未知'
+}
+
+function healthTagType(h?: string): 'success' | 'danger' | 'warning' | 'info' {
+  if (h === 'ok') return 'success'
+  if (h === 'bad') return 'danger'
+  if (h === 'checking') return 'warning'
+  return 'info'
+}
+
 const caps = computed(() => getEngineCaps(engine.value?.type))
 const isWorkbench = computed(() => caps.value.workbench)
 const database = computed(() => String(engine.value?.info?.database || ''))

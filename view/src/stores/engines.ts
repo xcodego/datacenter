@@ -6,7 +6,7 @@ export type EngineItem = {
   type: string
   info?: Record<string, unknown>
   error?: string
-  health?: 'ok' | 'bad' | 'unknown'
+  health?: 'ok' | 'bad' | 'unknown' | 'checking'
 }
 
 export type EngineCaps = {
@@ -269,16 +269,22 @@ export function useEngines() {
   async function refresh() {
     const list: EngineItem[] = (await ws.request('list_engines')) || []
     for (const e of list) {
-      e.health = 'unknown'
-      try {
-        await ws.request('health', { engine: e.name })
-        e.health = 'ok'
-      } catch {
-        e.health = 'bad'
-      }
+      e.health = 'checking'
     }
+    // 先返回列表，健康检查在后台并行更新状态
     state.list = list
     state.loaded = true
+
+    void Promise.all(
+      list.map(async (e) => {
+        try {
+          await ws.request('health', { engine: e.name })
+          e.health = 'ok'
+        } catch {
+          e.health = 'bad'
+        }
+      }),
+    )
   }
 
   async function loadTables(engineName: string, force = false) {
