@@ -301,8 +301,13 @@
           <div class="query-toolbar" style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
             <el-tag type="warning">{{ currentQuery.name }}</el-tag>
             <el-tag type="info">query</el-tag>
-            <el-button type="primary" :loading="running" @click="runSavedQuery">
-              {{ hasSQLSelection ? '执行选中' : '执行' }}
+            <el-button
+              type="primary"
+              :loading="running"
+              :disabled="requireQuerySelection && !hasSQLSelection"
+              @click="runSavedQuery"
+            >
+              {{ hasSQLSelection || requireQuerySelection ? '执行选中' : '执行' }}
             </el-button>
             <el-button
               v-if="running"
@@ -330,7 +335,12 @@
             </el-button>
             <el-button link type="danger" :disabled="running" @click="deleteCurrentQuery">删除</el-button>
             <span style="color:#909399;font-size:12px">
-              ⌘/Ctrl + Enter：有选中执行选中，否则执行全部；⌘/Ctrl + S：保存
+              <template v-if="requireQuerySelection">
+                ⌘/Ctrl + Enter：必须选中后执行；⌘/Ctrl + S：保存
+              </template>
+              <template v-else>
+                ⌘/Ctrl + Enter：有选中执行选中，否则执行全部；⌘/Ctrl + S：保存
+              </template>
               <template v-if="caps.queryLang === 'mongo-js'">（mongo shell JS）</template>
               <template v-else-if="caps.queryLang === 'es-dsl'">（Dev Tools：GET/PUT/POST/DELETE）</template>
               <template v-else-if="caps.queryLang === 'redis'">（Redis 命令，一行一条；禁止 KEYS/管理命令）</template>
@@ -4123,6 +4133,8 @@ type SQLAction =
 const sqlAction = ref<SQLAction>('alter-table')
 const queryEditorHeight = ref(360)
 const hasSQLSelection = ref(false)
+// redis / redis_cluster：必须选中命令才能执行，避免整页误跑
+const requireQuerySelection = computed(() => caps.value.queryLang === 'redis')
 let queryEditorView: EditorView | null = null
 let runQueryHotkey: (() => void) | null = null
 
@@ -7072,6 +7084,10 @@ function cancelRun() {
 }
 
 async function runSavedQuery() {
+  if (requireQuerySelection.value && !hasSQLSelection.value) {
+    ElMessage.warning('请先选中要执行的命令')
+    return
+  }
   const text = getRunnableSQL()
   const invalid = validateRunnableSQL(text)
   if (invalid) {
