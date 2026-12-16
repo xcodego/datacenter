@@ -2144,25 +2144,15 @@
                 </el-table-column>
                 <el-table-column label="默认值" min-width="160">
                   <template #default="{ row }">
-                    <el-select
-                      :model-value="row.defaultValue"
+                    <el-autocomplete
+                      v-model="row.defaultValue"
                       size="small"
-                      filterable
-                      allow-create
-                      default-first-option
                       clearable
-                      placeholder="NULL 可留空，可选或输入"
+                      :fetch-suggestions="queryDefaultValueSuggestions"
+                      placeholder="可自填或选预设"
                       :disabled="!canEditSchema"
                       style="width:100%"
-                      @update:model-value="(v: string | undefined) => (row.defaultValue = v ?? '')"
-                    >
-                      <el-option
-                        v-for="opt in defaultValueOptions"
-                        :key="opt.value"
-                        :label="opt.label"
-                        :value="opt.value"
-                      />
-                    </el-select>
+                    />
                   </template>
                 </el-table-column>
                 <el-table-column
@@ -4410,11 +4400,29 @@ function getTypeParamSpecByBase(base: string): TypeParamSpec | null {
 
 function splitColumnType(rawType: string): { base: string; param: string } {
   const raw = (rawType || '').trim()
-  const m = raw.match(/^([A-Za-z0-9_]+)\s*\(([^)]*)\)$/)
+  if (!raw) return { base: '', param: '' }
+
+  // 已是下拉完整项（如 timestamp(3)）则不拆
+  if (typeOptions.value.some((t) => t.toLowerCase() === raw.toLowerCase())) {
+    return { base: raw, param: '' }
+  }
+
+  // varchar(255) / int(11) / bigint(20) unsigned
+  const m = raw.match(/^([A-Za-z][A-Za-z0-9_]*)\s*\(([^)]*)\)(.*)$/)
   if (m) {
-    const base = m[1]
-    if (getTypeParamSpecByBase(base)) {
-      return { base, param: m[2] }
+    const name = m[1]
+    const param = m[2].trim()
+    const suffix = m[3].replace(/\s+/g, ' ').trim()
+    const baseWithSuffix = suffix ? `${name} ${suffix}` : name
+    if (getTypeParamSpecByBase(name)) {
+      return { base: name, param }
+    }
+    if (getTypeParamSpecByBase(baseWithSuffix)) {
+      return { base: baseWithSuffix, param }
+    }
+    // MySQL/TiDB 整型显示宽度对下拉无意义，剥掉后对齐 int / bigint
+    if (/^(tinyint|smallint|mediumint|int|integer|bigint)$/i.test(name)) {
+      return { base: baseWithSuffix, param: '' }
     }
   }
   return { base: raw, param: '' }
@@ -4517,7 +4525,7 @@ const defaultValueOptions = computed(() => {
   const common = [
     { label: 'NULL', value: 'NULL' },
     { label: "空字符串 ('')", value: "''" },
-    { label: '0', value: '0' },
+    { label: '2', value: '2' },
     { label: '1', value: '1' },
     { label: 'true', value: 'true' },
     { label: 'false', value: 'false' },
@@ -4538,6 +4546,23 @@ const defaultValueOptions = computed(() => {
     { label: 'CURRENT_TIMESTAMP(3)', value: 'CURRENT_TIMESTAMP(3)' },
   ]
 })
+
+function queryDefaultValueSuggestions(
+  queryString: string,
+  cb: (items: { value: string }[]) => void,
+) {
+  const q = queryString.trim().toLowerCase()
+  const items = defaultValueOptions.value
+    .filter((opt) => {
+      if (!q) return true
+      return (
+        opt.value.toLowerCase().includes(q) ||
+        opt.label.toLowerCase().includes(q)
+      )
+    })
+    .map((opt) => ({ value: opt.value }))
+  cb(items)
+}
 let colSeq = 0
 let indexSeq = 0
 
