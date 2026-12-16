@@ -275,8 +275,9 @@ export function useEngines() {
     state.list = list
     state.loaded = true
 
+    // 必须遍历 state.list（Proxy），不能改赋值前的原始对象，否则界面卡在「检查中」
     void Promise.all(
-      list.map(async (e) => {
+      state.list.map(async (e) => {
         try {
           await ws.request('health', { engine: e.name })
           e.health = 'ok'

@@ -1,1 +1,0 @@
-import{C as e,a as t,i as n}from"./index-CAF_C1mV.js";function r(){return e(t)}function i(t){return e(n)}export{r as n,i as t};

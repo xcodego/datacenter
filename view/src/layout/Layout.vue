@@ -6,8 +6,22 @@
       :style="{ width: sidebarWidthPx }"
     >
       <div class="logo-wrap">
-        <el-icon :size="22"><Monitor /></el-icon>
-        <span v-if="!collapsed" class="logo-text">{{ appTitle }}</span>
+        <el-icon
+          v-if="collapsed"
+          class="collapse-btn"
+          :size="22"
+          title="展开"
+          @click="toggleCollapse"
+        >
+          <Expand />
+        </el-icon>
+        <template v-else>
+          <el-icon :size="22"><Monitor /></el-icon>
+          <span class="logo-text">{{ appTitle }}</span>
+          <el-icon class="collapse-btn" title="收起" @click="toggleCollapse">
+            <Fold />
+          </el-icon>
+        </template>
       </div>
       <el-menu
         :default-active="active"
@@ -65,32 +79,6 @@
     </aside>
 
     <div class="main-container">
-      <div class="navbar">
-        <div class="navbar-left">
-          <el-icon class="hamburger" @click="toggleCollapse">
-            <Fold v-if="!collapsed" />
-            <Expand v-else />
-          </el-icon>
-          <el-breadcrumb separator="/">
-            <el-breadcrumb-item :to="{ path: '/dashboard' }">首页</el-breadcrumb-item>
-            <el-breadcrumb-item v-if="route.meta.title">{{ breadcrumb }}</el-breadcrumb-item>
-          </el-breadcrumb>
-        </div>
-        <div>
-          <el-dropdown>
-            <span class="el-dropdown-link" style="cursor:pointer;display:flex;align-items:center;gap:6px">
-              <el-icon><Avatar /></el-icon>
-              {{ auth?.username }}
-              <el-icon><ArrowDown /></el-icon>
-            </span>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item @click="logout">退出登录</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-        </div>
-      </div>
       <div class="app-main">
         <CachedRouterView />
       </div>
@@ -128,13 +116,6 @@ const active = computed(() => {
     return name ? `/engine/${name}` : route.path
   }
   return route.path
-})
-const breadcrumb = computed(() => {
-  if (route.name === 'engine') {
-    const eng = engines.state.list.find((e) => e.name === route.params.name)
-    return eng ? `${eng.name} (${eng.type})` : String(route.params.name || '')
-  }
-  return String(route.meta.title || '')
 })
 const sidebarWidthPx = computed(() =>
   `${collapsed.value ? COLLAPSE_WIDTH : sidebarWidth.value}px`,
@@ -196,16 +177,6 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   stopResize()
 })
-
-async function logout() {
-  try {
-    await ws.request('logout')
-  } catch {
-    /* ignore */
-  }
-  ws.setAuth(null)
-  router.push('/login')
-}
 </script>
 
 <style scoped>
@@ -219,6 +190,38 @@ async function logout() {
 
 .sidebar-container.is-resizing {
   transition: none;
+}
+
+.logo-wrap {
+  position: relative;
+  justify-content: flex-start;
+  padding: 0 12px;
+  gap: 8px;
+}
+
+.logo-wrap .logo-text {
+  margin-left: 0;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.collapse-btn {
+  margin-left: auto;
+  cursor: pointer;
+  font-size: 18px;
+  color: #bfcbd9;
+  flex-shrink: 0;
+}
+
+.collapse-btn:hover {
+  color: #fff;
+}
+
+.sidebar-container.is-collapse .logo-wrap {
+  justify-content: center;
+  padding: 0;
 }
 
 .sidebar-resizer {

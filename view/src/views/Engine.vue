@@ -1,6 +1,6 @@
 <template>
-  <div class="page-card">
-    <div style="margin-bottom:12px;display:flex;gap:8px;align-items:center">
+  <div class="page-card page-card--fill">
+    <div class="engine-page-head" style="margin-bottom:12px;display:flex;gap:8px;align-items:center">
       <el-tag>{{ name }}</el-tag>
       <el-tag type="info">{{ engine?.type }}</el-tag>
       <el-tag :type="healthTagType(engine?.health)">
@@ -298,7 +298,7 @@
 
       <div class="engine-work">
         <template v-if="panel === 'query' && currentQuery">
-          <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+          <div class="query-toolbar" style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
             <el-tag type="warning">{{ currentQuery.name }}</el-tag>
             <el-tag type="info">query</el-tag>
             <el-button type="primary" :loading="running" @click="runSavedQuery">
@@ -361,7 +361,7 @@
               @click="downloadResultJSON"
             >下载 JSON</el-button>
           </div>
-          <div v-if="stmtResults.length" class="stmt-results">
+          <div v-if="stmtResults.length" ref="stmtResultsRef" class="stmt-results">
             <div
               v-for="item in stmtResults"
               :key="item.index"
@@ -391,7 +391,7 @@
                   :data="stmtResultRows(item)"
                   border
                   stripe
-                  max-height="320"
+                  :height="queryResultTableHeight"
                   size="small"
                   class="stmt-result-table"
                   @cell-dblclick="(row: any, column: any) => onStmtCellDblClick(item, row, column)"
@@ -402,7 +402,6 @@
                     :prop="col"
                     :label="col"
                     min-width="120"
-                    show-overflow-tooltip
                   />
                 </el-table>
                 <div v-else class="stmt-result-empty">
@@ -424,49 +423,51 @@
           <div v-if="error" style="color:#f56c6c;margin-bottom:8px">{{ error }}</div>
           <el-tabs v-model="mviewTab">
             <el-tab-pane v-if="engine?.type === 'risingwave'" label="数据" name="data">
-              <div
-                class="sql-editor-wrap table-data-editor-wrap"
-                :style="{ height: tableDataEditorHeight + 'px' }"
-                @mousedown="onTableDataEditorMouseDown"
-              >
-                <Codemirror
-                  v-model="tableDataSQL"
-                  :extensions="tableDataExtensions"
-                  :style="{ height: '100%' }"
-                />
+              <div class="table-data-panel">
+                <div
+                  class="sql-editor-wrap table-data-editor-wrap"
+                  :style="{ height: tableDataEditorHeight + 'px' }"
+                  @mousedown="onTableDataEditorMouseDown"
+                >
+                  <Codemirror
+                    v-model="tableDataSQL"
+                    :extensions="tableDataExtensions"
+                    :style="{ height: '100%' }"
+                  />
+                </div>
+                <div class="table-data-toolbar">
+                  <el-button type="primary" size="small" :loading="tableDataRunning" @click="runTableData">
+                    {{ tableDataHasSelection ? '执行选中' : '查询数据' }}
+                  </el-button>
+                  <span class="table-data-hint">⌘/Ctrl + Enter 执行（有选中执行选中），⌘/Ctrl + S 保存；仅支持单条查询语句</span>
+                  <span v-if="tableDataResult?.ok" class="stmt-result-meta">
+                    {{ tableDataRows.length }} 行 · {{ tableDataResult?.ms }} ms
+                  </span>
+                </div>
+                <div v-if="tableDataResult && !tableDataResult.ok" class="table-data-error">
+                  {{ tableDataResult.error }}
+                </div>
+                <div v-else-if="tableDataRows.length" ref="tableDataResultRef" class="table-data-result">
+                  <el-table
+                    :data="tableDataRows"
+                    border
+                    stripe
+                    :height="tableDataResultTableHeight"
+                    size="small"
+                    class="stmt-result-table"
+                    @cell-dblclick="(row: any, column: any) => tableDataResult && onStmtCellDblClick(tableDataResult, row, column)"
+                  >
+                    <el-table-column
+                      v-for="col in tableDataColumns"
+                      :key="col"
+                      :prop="col"
+                      :label="col"
+                      min-width="120"
+                    />
+                  </el-table>
+                </div>
+                <div v-else-if="tableDataResult" class="stmt-result-empty">无数据</div>
               </div>
-              <div class="table-data-toolbar">
-                <el-button type="primary" size="small" :loading="tableDataRunning" @click="runTableData">
-                  {{ tableDataHasSelection ? '执行选中' : '查询数据' }}
-                </el-button>
-                <span class="table-data-hint">⌘/Ctrl + Enter 执行（有选中执行选中），⌘/Ctrl + S 保存；仅支持单条查询语句</span>
-                <span v-if="tableDataResult?.ok" class="stmt-result-meta">
-                  {{ tableDataRows.length }} 行 · {{ tableDataResult?.ms }} ms
-                </span>
-              </div>
-              <div v-if="tableDataResult && !tableDataResult.ok" class="table-data-error">
-                {{ tableDataResult.error }}
-              </div>
-              <el-table
-                v-else-if="tableDataRows.length"
-                :data="tableDataRows"
-                border
-                stripe
-                max-height="480"
-                size="small"
-                class="stmt-result-table"
-                @cell-dblclick="(row: any, column: any) => tableDataResult && onStmtCellDblClick(tableDataResult, row, column)"
-              >
-                <el-table-column
-                  v-for="col in tableDataColumns"
-                  :key="col"
-                  :prop="col"
-                  :label="col"
-                  min-width="120"
-                  show-overflow-tooltip
-                />
-              </el-table>
-              <div v-else-if="tableDataResult" class="stmt-result-empty">无数据</div>
             </el-tab-pane>
             <el-tab-pane label="建表语句" name="ddl">
               <div class="sql-editor-wrap">
@@ -1389,12 +1390,20 @@
                   >消费并 ACK</el-button>
                   <span style="color:#909399;font-size:13px">查询=预览（requeue，最多 50）· 消费并 ACK=拉模式循环（每批≤1000）</span>
                 </div>
-                <el-table :data="rmqDataRows" border stripe size="small" empty-text="暂无数据">
+                <el-table
+                  :data="rmqDataRows"
+                  border
+                  stripe
+                  size="small"
+                  empty-text="暂无数据"
+                  class="kafka-data-table"
+                  @cell-dblclick="onRmqDataCellDblClick"
+                >
                   <el-table-column prop="exchange" label="Exchange" width="140" show-overflow-tooltip />
                   <el-table-column prop="routing_key" label="Routing Key" width="140" show-overflow-tooltip />
-                  <el-table-column prop="body" label="Body" min-width="280">
+                  <el-table-column prop="body" label="Body" min-width="280" class-name="is-dblclick-cell">
                     <template #default="{ row }">
-                      <span class="kafka-data-cell" @dblclick.stop="openKafkaDataCell('Value', row.body)">{{ row.body }}</span>
+                      <span class="kafka-data-cell">{{ row.body }}</span>
                     </template>
                   </el-table-column>
                   <el-table-column prop="content_type" label="Content-Type" width="120" show-overflow-tooltip />
@@ -1594,17 +1603,19 @@
                   stripe
                   size="small"
                   empty-text="暂无数据"
+                  class="kafka-data-table"
+                  @cell-dblclick="onKafkaDataCellDblClick"
                 >
                   <el-table-column prop="partition" label="Partition" width="100" />
                   <el-table-column prop="offset" label="Offset" width="120" />
-                  <el-table-column prop="key" label="Key" width="100" show-overflow-tooltip>
+                  <el-table-column prop="key" label="Key" width="100" class-name="is-dblclick-cell">
                     <template #default="{ row }">
-                      <span class="kafka-data-cell" @dblclick.stop="openKafkaDataCell('Key', row.key)">{{ row.key }}</span>
+                      <span class="kafka-data-cell">{{ row.key }}</span>
                     </template>
                   </el-table-column>
-                  <el-table-column prop="value" label="Value" min-width="280">
+                  <el-table-column prop="value" label="Value" min-width="280" class-name="is-dblclick-cell">
                     <template #default="{ row }">
-                      <span class="kafka-data-cell" @dblclick.stop="openKafkaDataCell('Value', row.value)">{{ row.value }}</span>
+                      <span class="kafka-data-cell">{{ row.value }}</span>
                     </template>
                   </el-table-column>
                   <el-table-column prop="time" label="Time" width="180" />
@@ -1808,49 +1819,51 @@
           <template v-else-if="caps.objectKind === 'index'">
             <el-tabs v-if="panel === 'table'" v-model="esIndexTab">
               <el-tab-pane label="数据" name="data">
-                <div
-                  class="sql-editor-wrap table-data-editor-wrap"
-                  :style="{ height: tableDataEditorHeight + 'px' }"
-                  @mousedown="onTableDataEditorMouseDown"
-                >
-                  <Codemirror
-                    v-model="tableDataSQL"
-                    :extensions="tableDataExtensions"
-                    :style="{ height: '100%' }"
-                  />
+                <div class="table-data-panel">
+                  <div
+                    class="sql-editor-wrap table-data-editor-wrap"
+                    :style="{ height: tableDataEditorHeight + 'px' }"
+                    @mousedown="onTableDataEditorMouseDown"
+                  >
+                    <Codemirror
+                      v-model="tableDataSQL"
+                      :extensions="tableDataExtensions"
+                      :style="{ height: '100%' }"
+                    />
+                  </div>
+                  <div class="table-data-toolbar">
+                    <el-button type="primary" size="small" :loading="tableDataRunning" @click="runTableData">
+                      {{ tableDataHasSelection ? '执行选中' : '查询数据' }}
+                    </el-button>
+                    <span class="table-data-hint">⌘/Ctrl + Enter 执行（有选中执行选中），⌘/Ctrl + S 保存；支持 GET /_search 查询</span>
+                    <span v-if="tableDataResult?.ok" class="stmt-result-meta">
+                      {{ tableDataRows.length }} 行 · {{ tableDataResult?.ms }} ms
+                    </span>
+                  </div>
+                  <div v-if="tableDataResult && !tableDataResult.ok" class="table-data-error">
+                    {{ tableDataResult.error }}
+                  </div>
+                  <div v-else-if="tableDataRows.length" ref="tableDataResultRef" class="table-data-result">
+                    <el-table
+                      :data="tableDataRows"
+                      border
+                      stripe
+                      :height="tableDataResultTableHeight"
+                      size="small"
+                      class="stmt-result-table"
+                      @cell-dblclick="(row: any, column: any) => tableDataResult && onStmtCellDblClick(tableDataResult, row, column)"
+                    >
+                      <el-table-column
+                        v-for="col in tableDataColumns"
+                        :key="col"
+                        :prop="col"
+                        :label="col"
+                        min-width="120"
+                      />
+                    </el-table>
+                  </div>
+                  <div v-else-if="tableDataResult" class="stmt-result-empty">无数据</div>
                 </div>
-                <div class="table-data-toolbar">
-                  <el-button type="primary" size="small" :loading="tableDataRunning" @click="runTableData">
-                    {{ tableDataHasSelection ? '执行选中' : '查询数据' }}
-                  </el-button>
-                  <span class="table-data-hint">⌘/Ctrl + Enter 执行（有选中执行选中），⌘/Ctrl + S 保存；支持 GET /_search 查询</span>
-                  <span v-if="tableDataResult?.ok" class="stmt-result-meta">
-                    {{ tableDataRows.length }} 行 · {{ tableDataResult?.ms }} ms
-                  </span>
-                </div>
-                <div v-if="tableDataResult && !tableDataResult.ok" class="table-data-error">
-                  {{ tableDataResult.error }}
-                </div>
-                <el-table
-                  v-else-if="tableDataRows.length"
-                  :data="tableDataRows"
-                  border
-                  stripe
-                  max-height="480"
-                  size="small"
-                  class="stmt-result-table"
-                  @cell-dblclick="(row: any, column: any) => tableDataResult && onStmtCellDblClick(tableDataResult, row, column)"
-                >
-                  <el-table-column
-                    v-for="col in tableDataColumns"
-                    :key="col"
-                    :prop="col"
-                    :label="col"
-                    min-width="120"
-                    show-overflow-tooltip
-                  />
-                </el-table>
-                <div v-else-if="tableDataResult" class="stmt-result-empty">无数据</div>
               </el-tab-pane>
               <el-tab-pane label="Mapping" name="mapping">
                 <div style="margin-bottom:8px;color:#909399;font-size:13px">
@@ -2028,49 +2041,51 @@
           </div>
           <el-tabs v-model="schemaTab">
             <el-tab-pane v-if="panel === 'table'" label="数据" name="data">
-              <div
-                class="sql-editor-wrap table-data-editor-wrap"
-                :style="{ height: tableDataEditorHeight + 'px' }"
-                @mousedown="onTableDataEditorMouseDown"
-              >
-                <Codemirror
-                  v-model="tableDataSQL"
-                  :extensions="tableDataExtensions"
-                  :style="{ height: '100%' }"
-                />
+              <div class="table-data-panel">
+                <div
+                  class="sql-editor-wrap table-data-editor-wrap"
+                  :style="{ height: tableDataEditorHeight + 'px' }"
+                  @mousedown="onTableDataEditorMouseDown"
+                >
+                  <Codemirror
+                    v-model="tableDataSQL"
+                    :extensions="tableDataExtensions"
+                    :style="{ height: '100%' }"
+                  />
+                </div>
+                <div class="table-data-toolbar">
+                  <el-button type="primary" size="small" :loading="tableDataRunning" @click="runTableData">
+                    {{ tableDataHasSelection ? '执行选中' : '查询数据' }}
+                  </el-button>
+                  <span class="table-data-hint">⌘/Ctrl + Enter 执行（有选中执行选中），⌘/Ctrl + S 保存；仅支持单条查询语句</span>
+                  <span v-if="tableDataResult?.ok" class="stmt-result-meta">
+                    {{ tableDataRows.length }} 行 · {{ tableDataResult?.ms }} ms
+                  </span>
+                </div>
+                <div v-if="tableDataResult && !tableDataResult.ok" class="table-data-error">
+                  {{ tableDataResult.error }}
+                </div>
+                <div v-else-if="tableDataRows.length" ref="tableDataResultRef" class="table-data-result">
+                  <el-table
+                    :data="tableDataRows"
+                    border
+                    stripe
+                    :height="tableDataResultTableHeight"
+                    size="small"
+                    class="stmt-result-table"
+                    @cell-dblclick="(row: any, column: any) => tableDataResult && onStmtCellDblClick(tableDataResult, row, column)"
+                  >
+                    <el-table-column
+                      v-for="col in tableDataColumns"
+                      :key="col"
+                      :prop="col"
+                      :label="col"
+                      min-width="120"
+                    />
+                  </el-table>
+                </div>
+                <div v-else-if="tableDataResult" class="stmt-result-empty">无数据</div>
               </div>
-              <div class="table-data-toolbar">
-                <el-button type="primary" size="small" :loading="tableDataRunning" @click="runTableData">
-                  {{ tableDataHasSelection ? '执行选中' : '查询数据' }}
-                </el-button>
-                <span class="table-data-hint">⌘/Ctrl + Enter 执行（有选中执行选中），⌘/Ctrl + S 保存；仅支持单条查询语句</span>
-                <span v-if="tableDataResult?.ok" class="stmt-result-meta">
-                  {{ tableDataRows.length }} 行 · {{ tableDataResult?.ms }} ms
-                </span>
-              </div>
-              <div v-if="tableDataResult && !tableDataResult.ok" class="table-data-error">
-                {{ tableDataResult.error }}
-              </div>
-              <el-table
-                v-else-if="tableDataRows.length"
-                :data="tableDataRows"
-                border
-                stripe
-                max-height="480"
-                size="small"
-                class="stmt-result-table"
-                @cell-dblclick="(row: any, column: any) => tableDataResult && onStmtCellDblClick(tableDataResult, row, column)"
-              >
-                <el-table-column
-                  v-for="col in tableDataColumns"
-                  :key="col"
-                  :prop="col"
-                  :label="col"
-                  min-width="120"
-                  show-overflow-tooltip
-                />
-              </el-table>
-              <div v-else-if="tableDataResult" class="stmt-result-empty">无数据</div>
             </el-tab-pane>
             <el-tab-pane label="字段" name="columns">
               <div v-if="canEditSchema" style="margin-bottom:8px">
@@ -3916,6 +3931,18 @@ function openKafkaDataCell(kind: 'Key' | 'Value', raw: string) {
   kafkaDataCellVisible.value = true
 }
 
+function onKafkaDataCellDblClick(row: any, column: any) {
+  const prop = String(column?.property || '')
+  if (prop === 'key') openKafkaDataCell('Key', String(row?.key ?? ''))
+  else if (prop === 'value') openKafkaDataCell('Value', String(row?.value ?? ''))
+}
+
+function onRmqDataCellDblClick(row: any, column: any) {
+  if (String(column?.property || '') === 'body') {
+    openKafkaDataCell('Value', String(row?.body ?? ''))
+  }
+}
+
 const kafkaDataPartitionOptions = computed(() => {
   const fromRows = kafkaPartitionRows.value
     .map((r) => Number(r.partition))
@@ -4035,6 +4062,8 @@ const tableDataResult = ref<StmtResultItem | null>(null)
 const tableDataRunning = ref(false)
 const tableDataHasSelection = ref(false)
 const tableDataEditorHeight = ref(100)
+const tableDataResultRef = ref<HTMLElement | null>(null)
+const tableDataResultTableHeight = ref(480)
 let tableDataEditorView: EditorView | null = null
 const tableDataRows = computed(() =>
   tableDataResult.value?.ok ? stmtResultRows(tableDataResult.value) : [],
@@ -4042,6 +4071,30 @@ const tableDataRows = computed(() =>
 const tableDataColumns = computed(() =>
   tableDataResult.value?.ok ? stmtResultColumns(tableDataResult.value) : [],
 )
+
+// 表「数据」结果表：贴 page-card 底边占满剩余高度
+function updateTableDataResultTableHeight() {
+  void nextTick(() => {
+    requestAnimationFrame(() => {
+      const el = tableDataResultRef.value
+      if (!el) return
+      const page = el.closest('.page-card') as HTMLElement | null
+      const work = el.closest('.engine-work') as HTMLElement | null
+      let bottom = window.innerHeight - 16
+      if (page) {
+        const pagePad = parseFloat(getComputedStyle(page).paddingBottom) || 0
+        bottom = page.getBoundingClientRect().bottom - pagePad
+      }
+      if (work) {
+        const workPad = parseFloat(getComputedStyle(work).paddingBottom) || 0
+        bottom -= workPad
+      }
+      const available = Math.floor(bottom - el.getBoundingClientRect().top)
+      if (available <= 0) return
+      tableDataResultTableHeight.value = Math.max(160, available)
+    })
+  })
+}
 const schemaRows = ref<ColumnDef[]>([])
 const originSchema = ref<ColumnDef[]>([])
 const indexRows = ref<IndexDef[]>([])
@@ -6796,12 +6849,14 @@ function onQueryEditorMouseDown(e: MouseEvent) {
   const onMove = (ev: MouseEvent) => {
     const next = startH + (ev.clientY - startY)
     queryEditorHeight.value = Math.min(900, Math.max(180, next))
+    updateQueryResultTableHeight()
   }
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
     window.removeEventListener('mouseup', onUp)
     document.body.style.cursor = ''
     document.body.style.userSelect = ''
+    updateQueryResultTableHeight()
   }
   document.body.style.cursor = 'ns-resize'
   document.body.style.userSelect = 'none'
@@ -6819,12 +6874,14 @@ function onTableDataEditorMouseDown(e: MouseEvent) {
   const onMove = (ev: MouseEvent) => {
     const next = startH + (ev.clientY - startY)
     tableDataEditorHeight.value = Math.min(700, Math.max(100, next))
+    updateTableDataResultTableHeight()
   }
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
     window.removeEventListener('mouseup', onUp)
     document.body.style.cursor = ''
     document.body.style.userSelect = ''
+    updateTableDataResultTableHeight()
   }
   document.body.style.cursor = 'ns-resize'
   document.body.style.userSelect = 'none'
@@ -7566,6 +7623,8 @@ const error = ref('')
 const result = ref<any>(null)
 const queryElapsedMs = ref<number | null>(null)
 const stmtResults = ref<StmtResultItem[]>([])
+const stmtResultsRef = ref<HTMLElement | null>(null)
+const queryResultTableHeight = ref(320)
 const stmtTotal = ref(0)
 const cellDialogVisible = ref(false)
 const cellDialogTitle = ref('')
@@ -7581,6 +7640,60 @@ const queryStatusText = computed(() => {
   if (queryElapsedMs.value != null) parts.push(`总耗时 ${queryElapsedMs.value} ms`)
   return parts.join(' · ')
 })
+
+// 贴 page-card 内容底边测算，让表格占满屏幕剩余高度
+function updateQueryResultTableHeight() {
+  void nextTick(() => {
+    requestAnimationFrame(() => {
+      const el = stmtResultsRef.value
+      if (!el) return
+      const page = el.closest('.page-card') as HTMLElement | null
+      const work = el.closest('.engine-work') as HTMLElement | null
+      let bottom = window.innerHeight - 16
+      if (page) {
+        const pagePad = parseFloat(getComputedStyle(page).paddingBottom) || 0
+        bottom = page.getBoundingClientRect().bottom - pagePad
+      }
+      if (work) {
+        const workPad = parseFloat(getComputedStyle(work).paddingBottom) || 0
+        bottom -= workPad
+      }
+      const available = Math.floor(bottom - el.getBoundingClientRect().top)
+      if (available <= 0) return
+      const headEl = el.querySelector('.stmt-result-head') as HTMLElement | null
+      const sqlEl = el.querySelector('.stmt-result-sql') as HTMLElement | null
+      const cursorEl = el.querySelector('.stmt-result-cursor') as HTMLElement | null
+      const overhead =
+        (headEl?.offsetHeight || 36) +
+        (sqlEl?.offsetHeight || 0) +
+        (cursorEl?.offsetHeight || 0) +
+        2
+      const tableCount = stmtResults.value.filter(
+        (s) => s.ok && stmtResultRows(s).length > 0,
+      ).length
+      const next =
+        tableCount <= 1
+          ? available - overhead
+          : Math.floor((available - 12 * (tableCount - 1)) / tableCount) - overhead
+      queryResultTableHeight.value = Math.max(160, next)
+    })
+  })
+}
+
+watch(
+  [stmtResults, queryEditorHeight],
+  () => {
+    updateQueryResultTableHeight()
+  },
+  { deep: true },
+)
+
+watch(
+  [tableDataRows, tableDataEditorHeight, schemaTab, esIndexTab, mviewTab, panel],
+  () => {
+    updateTableDataResultTableHeight()
+  },
+)
 
 function pretty(v: any) {
   return JSON.stringify(v, null, 2)
@@ -10806,12 +10919,21 @@ function onGlobalSaveHotkey(e: KeyboardEvent) {
   if (showSaveSchemaButton.value) saveSchema({ quiet: true })
 }
 
+function onResultTableResize() {
+  updateQueryResultTableHeight()
+  updateTableDataResultTableHeight()
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onGlobalSaveHotkey, true)
+  window.addEventListener('resize', onResultTableResize)
+  updateQueryResultTableHeight()
+  updateTableDataResultTableHeight()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalSaveHotkey, true)
+  window.removeEventListener('resize', onResultTableResize)
   if (execTimer) clearInterval(execTimer)
   stopRmqExchangeRateTimer()
   stopRmqQueueRateTimer()
@@ -10973,6 +11095,7 @@ onBeforeUnmount(() => {
   margin-top: 10px;
   margin-bottom: 8px;
   min-height: 32px;
+  flex-shrink: 0;
 }
 .query-status-left {
   flex: 1;
@@ -10981,17 +11104,32 @@ onBeforeUnmount(() => {
   line-height: 1.4;
   word-break: break-all;
 }
+.engine-page-head,
+.query-toolbar {
+  flex-shrink: 0;
+}
 .stmt-results {
   display: flex;
   flex-direction: column;
   gap: 12px;
   margin-top: 4px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .stmt-result-item {
   border: 1px solid #e4e7ed;
   border-radius: 6px;
   background: #fff;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
 }
 .stmt-result-item.is-error {
   border-color: #f56c6c;
@@ -11020,6 +11158,7 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 120px;
+  max-width: 100%;
   overflow: auto;
 }
 .stmt-result-cursor {
@@ -11029,6 +11168,40 @@ onBeforeUnmount(() => {
 }
 .stmt-result-table {
   width: 100%;
+  max-width: 100%;
+}
+/* 列过宽时只在表格体内横向滚动，不撑开页面 */
+.stmt-result-table :deep(.el-table__header-wrapper),
+.stmt-result-table :deep(.el-table__body-wrapper),
+.stmt-result-table :deep(.el-table__footer-wrapper) {
+  width: 100% !important;
+}
+.stmt-result-table :deep(.el-scrollbar__wrap) {
+  overflow-x: auto;
+}
+/* 显示不下省略，不撑开单元格；也不出 tip */
+.stmt-result-table :deep(.el-table__cell .cell) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 可双击查看详情，悬停用手型 */
+.stmt-result-table :deep(.el-table__body .el-table__cell) {
+  cursor: pointer;
+}
+.table-data-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.table-data-result {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
 }
 .table-data-toolbar {
   display: flex;
@@ -11036,6 +11209,30 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 12px;
   margin: 8px 0;
+  flex-shrink: 0;
+}
+.table-data-editor-wrap {
+  flex-shrink: 0;
+}
+/* 表「数据」等 tabs 占满 work 剩余高度，结果表才能贴底 */
+.page-card--fill .engine-work > :deep(.el-tabs) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.page-card--fill .engine-work > :deep(.el-tabs) > .el-tabs__header {
+  flex-shrink: 0;
+}
+.page-card--fill .engine-work > :deep(.el-tabs) > .el-tabs__content {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.page-card--fill .engine-work > :deep(.el-tabs) > .el-tabs__content > .el-tab-pane {
+  height: 100%;
+  overflow: hidden;
 }
 .table-data-hint {
   color: #909399;
@@ -11084,6 +11281,7 @@ onBeforeUnmount(() => {
 }
 .query-editor-wrap {
   min-height: 180px;
+  flex-shrink: 0;
 }
 .table-data-editor-wrap {
   min-height: 100px;
@@ -11312,21 +11510,28 @@ onBeforeUnmount(() => {
   margin-top: 10px;
 }
 .kafka-data-cell {
-  display: inline-block;
+  display: block;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* 整格可双击：空白处也能点到 */
+.kafka-data-table :deep(.is-dblclick-cell) {
   cursor: pointer;
+}
+.kafka-data-table :deep(.is-dblclick-cell .cell) {
+  height: 100%;
 }
 .kafka-data-cell-pre {
   margin: 0;
   max-height: 70vh;
   overflow: auto;
   padding: 12px;
-  border: 1px solid #ebeef5;
+  border: 1px solid #303133;
   border-radius: 6px;
-  background: #fafafa;
+  background: #1e1e1e;
+  color: #d4d4d4;
   white-space: pre-wrap;
   word-break: break-word;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;

@@ -1,7 +1,28 @@
 <template>
   <div class="page-card">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
-      <h3 style="margin:0">引擎概览</h3>
+    <div class="section-head">
+      <h3 class="section-title">用户信息</h3>
+    </div>
+    <el-card shadow="hover" class="user-card">
+      <div class="user-card-inner">
+        <div class="user-avatar">
+          <el-icon :size="22"><Avatar /></el-icon>
+        </div>
+        <div class="user-meta">
+          <div class="user-name">{{ auth?.username || '—' }}</div>
+          <div class="user-sub">
+            <el-tag size="small" :type="auth?.role === 'admin' ? 'danger' : 'info'" effect="plain">
+              {{ auth?.role || 'unknown' }}
+            </el-tag>
+            <span class="user-totp">TOTP {{ auth?.totp_enabled ? '已绑定' : '未绑定' }}</span>
+          </div>
+        </div>
+        <el-button class="user-logout" type="danger" plain @click="logout">退出登录</el-button>
+      </div>
+    </el-card>
+
+    <div class="section-head" style="margin-top:24px">
+      <h3 class="section-title">引擎概览</h3>
       <el-button type="primary" :loading="loading" @click="load">刷新健康状态</el-button>
     </div>
     <el-row :gutter="16">
@@ -30,13 +51,18 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { ws, type AuthState } from '@/ws'
 import { useEngines, type EngineItem } from '@/stores/engines'
 
 const router = useRouter()
 const engines = useEngines()
 const loading = ref(false)
+const auth = ref<AuthState | null>(ws.getAuth())
+const stopAuth = ws.onAuthChange(() => {
+  auth.value = ws.getAuth()
+})
 
 function openEngine(e: EngineItem) {
   router.push(`/engine/${e.name}`)
@@ -49,6 +75,16 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+async function logout() {
+  try {
+    await ws.request('logout')
+  } catch {
+    /* ignore */
+  }
+  ws.setAuth(null)
+  router.push('/login')
 }
 
 function infoAddrs(e: EngineItem): string[] {
@@ -91,4 +127,71 @@ function healthTagType(h?: string): 'success' | 'danger' | 'warning' | 'info' {
 }
 
 onMounted(load)
+onUnmounted(stopAuth)
 </script>
+
+<style scoped>
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.section-title {
+  margin: 0;
+}
+
+.user-card {
+  width: 100%;
+  margin-bottom: 0;
+}
+
+.user-card-inner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.user-logout {
+  margin-left: auto;
+}
+
+.user-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #ecf5ff;
+  color: #409eff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.user-meta {
+  min-width: 0;
+}
+
+.user-name {
+  font-size: 16px;
+  font-weight: 600;
+  color: #303133;
+  line-height: 1.3;
+}
+
+.user-sub {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.user-totp {
+  color: #909399;
+  font-size: 12px;
+}
+</style>

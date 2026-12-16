@@ -20,7 +20,7 @@ alwaysApply: true
 ```bash
 python3 - <<'PY'
 import os, sys
-os.chdir("/Users/zhms/Documents/github/datacenter")
+# 必须在仓库根目录执行；勿写死他人机器路径
 pid = os.fork()
 if pid > 0:
     open("datacenter.pid", "w").write(str(pid) + "\n")
@@ -39,20 +39,42 @@ PY
 
 **禁止：** 前台跑；只用 `./datacenter &`；裸 `nohup ... &`（会被 shell SIGTERM 带走）；启动不写 PID；干等常驻进程。
 
-## 重启：先 kill -9 上次 PID，再启新的
+## 重启：先 kill -9（PID + 端口）并删 meta lock，再启新的
 
-两步分开，禁止叠起第二个实例：
+两步分开，禁止叠起第二个实例。`port` / `meta` **不要写死**，从仓库根目录 `config.yaml` 顶层读取：
 
 ```bash
-# 1) 强制结束上次启动的进程
+# 1) 强制结束：pid 文件 + 端口监听 + 持有 meta lock 的进程，再删 lock 文件
+#    注意：只 rm lock 不够——flock 由进程持有，pid 文件过期时仍会报「已被其他进程占用」
 kill -9 "$(cat datacenter.pid)" 2>/dev/null
-lsof -tiTCP:3206 -sTCP:LISTEN | xargs kill -9 2>/dev/null
+eval "$(python3 - <<'PY'
+import re
+text = open("config.yaml", encoding="utf-8").read()
+port = re.search(r"(?m)^port:\s*(\d+)\s*$", text)
+meta = re.search(r"(?m)^meta:\s*(\S+)\s*$", text)
+print(f'PORT="{port.group(1) if port else ""}"')
+print(f'META="{meta.group(1) if meta else ""}"')
+PY
+)"
+if [ -n "$PORT" ]; then
+  lsof -tiTCP:"$PORT" -sTCP:LISTEN | xargs kill -9 2>/dev/null
+fi
+# meta 锁文件路径 = config 的 meta 路径 + ".lock"（见 app/meta_lock.go）
+if [ -n "$META" ]; then
+  lsof -ti "${META}.lock" 2>/dev/null | xargs kill -9 2>/dev/null
+  rm -f "${META}.lock"
+fi
+# 兼容历史残留（根目录曾用过 meta.db.lock）
+lsof -ti meta.db.lock 2>/dev/null | xargs kill -9 2>/dev/null
+rm -f meta.db.lock
 sleep 0.5
 
 # 2) 再按上面的「启动」块启新的（覆盖写 PID）
 ```
 
-- 必须 `kill -9`；若 pid 文件与监听 PID 不一致，两个都杀
+- 必须 `kill -9`；pid / 端口 / lock 持有者三者可能不一致，都要杀
+- 禁止硬编码端口 / lock 路径；以当前 `config.yaml` 的 `port`、`meta` 为准
+- 先 `lsof` 杀持锁进程，再 `rm` `${meta}.lock`；只删文件不会释放仍存活进程上的 flock
 
 ## 构建后重启
 

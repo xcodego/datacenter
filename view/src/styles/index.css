@@ -2,7 +2,6 @@
   --sidebar-bg: #304156;
   --sidebar-text: #bfcbd9;
   --sidebar-active: #409eff;
-  --navbar-height: 50px;
   --sidebar-width: 210px;
 }
 
@@ -66,39 +65,33 @@ a { color: inherit; text-decoration: none; }
   height: 100%;
 }
 
-.navbar {
-  height: var(--navbar-height);
-  background: #fff;
-  box-shadow: 0 1px 4px rgba(0, 21, 41, 0.08);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 16px;
-}
-
-.navbar-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.hamburger {
-  cursor: pointer;
-  font-size: 20px;
-  color: #5a5e66;
-}
-
 .app-main {
   flex: 1;
+  min-height: 0;
   overflow: auto;
   padding: 16px;
+  display: flex;
+  flex-direction: column;
 }
 
 .page-card {
   background: #fff;
   border-radius: 4px;
   padding: 16px;
-  min-height: calc(100vh - 50px - 32px);
+  min-height: calc(100vh - 32px);
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+/* Engine 等工作台：锁死在视口内，禁止整页上下滚动 */
+.page-card.page-card--fill {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .login-page {
@@ -124,9 +117,21 @@ a { color: inherit; text-decoration: none; }
 
 .engine-layout {
   display: grid;
-  grid-template-columns: 280px 1fr;
+  /* minmax(0,1fr)：避免宽表把整页撑出横向滚动 */
+  grid-template-columns: 280px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 16px;
-  min-height: calc(100vh - 50px - 64px);
+  min-height: calc(100vh - 64px);
+  width: 100%;
+  max-width: 100%;
+}
+
+.page-card--fill .engine-layout {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  align-content: stretch;
 }
 
 .engine-tree, .engine-work {
@@ -134,12 +139,25 @@ a { color: inherit; text-decoration: none; }
   border-radius: 4px;
   padding: 12px;
   background: #fff;
+  min-width: 0;
+  min-height: 0;
+}
+
+.page-card--fill .engine-tree {
+  overflow: auto;
+  height: 100%;
 }
 
 .engine-work {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow-x: hidden;
+}
+
+.page-card--fill .engine-work {
+  overflow: hidden;
+  height: 100%;
 }
 
 .result-box {
