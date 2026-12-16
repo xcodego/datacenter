@@ -156,7 +156,9 @@ a { color: inherit; text-decoration: none; }
 }
 
 .page-card--fill .engine-work {
-  overflow: hidden;
+  /* 纵向可滚：kafka/rmq 等数据页内容可能超视口；横向仍禁，避免整页被宽表撑开 */
+  overflow-x: hidden;
+  overflow-y: auto;
   height: 100%;
 }
 

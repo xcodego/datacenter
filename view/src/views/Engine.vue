@@ -11228,10 +11228,14 @@ onBeforeUnmount(() => {
 .page-card--fill .engine-work > :deep(.el-tabs) > .el-tabs__content {
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow: auto;
 }
 .page-card--fill .engine-work > :deep(.el-tabs) > .el-tabs__content > .el-tab-pane {
   height: 100%;
+  overflow: auto;
+}
+/* SQL 表数据面板自己管高度，不要再套一层滚动 */
+.page-card--fill .engine-work > :deep(.el-tabs) > .el-tabs__content > .el-tab-pane:has(.table-data-panel) {
   overflow: hidden;
 }
 .table-data-hint {
